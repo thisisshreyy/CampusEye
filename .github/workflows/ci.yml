@@ -95,10 +95,15 @@ jobs:
       - name: Validate production Compose configuration
         env:
           POSTGRES_PASSWORD: ci-postgres-password
+          APP_DB_PASSWORD: ci-application-password
+          CAMPUS_DOMAIN: attendance.example.test
           ADMIN_PASSWORD: ci-admin-password
           ADMIN_API_TOKEN: ci-admin-api-token
           AUTH_TOKEN_SECRET: ci-auth-token-secret
-        run: docker compose -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.gpu.yml config >/dev/null
+        run: |
+          cp .env.example .env
+          docker compose -f docker-compose.prod.yml config --quiet
+          AI_EXECUTION_PROVIDERS=CUDAExecutionProvider,CPUExecutionProvider docker compose -f docker-compose.prod.yml -f docker-compose.gpu.yml config --quiet
 
       - name: Build backend image
         run: docker build --tag campuseye-backend:ci .

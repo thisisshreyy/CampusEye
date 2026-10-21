@@ -96,8 +96,8 @@ def test_rtsp_camera_reconnects_after_failed_frame(monkeypatch):
                 return False, None
             return True, np.ones((4, 4, 3), dtype=np.uint8)
 
-    def factory(source):
-        capture = FlakyCapture(source)
+    def factory(source, *args):
+        capture = FlakyCapture(source, *args)
         created.append(capture)
         return capture
 

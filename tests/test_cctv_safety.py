@@ -26,11 +26,11 @@ def test_rtsp_credentials_and_query_are_not_returned():
 def test_cctv_requires_valid_explicit_roster(students):
     from pydantic import ValidationError
     with pytest.raises(ValidationError):
-        SessionCreate(classroom_id=1, camera_url="rtsp://camera/live", student_ids=students)
+        SessionCreate(classroom_id=1, section_id=1, camera_id=1, student_ids=students)
 
 
 def test_cctv_accepts_valid_roster():
-    assert SessionCreate(classroom_id=1, camera_url="rtsp://camera/live", student_ids=[1, 3]).student_ids == [1, 3]
+    assert SessionCreate(classroom_id=1, section_id=1, camera_id=1, student_ids=[1, 3]).student_ids == [1, 3]
 
 
 def test_mark_cannot_write_outside_cctv_roster():
@@ -73,7 +73,7 @@ def test_initial_camera_failure_never_creates_absence(tmp_path, monkeypatch):
     monkeypatch.setattr(cctv_module, "SessionLocal", sessions)
 
     class MissingCamera:
-        def __init__(self, url):
+        def __init__(self, url, **_kwargs):
             raise RuntimeError("RTSP source unavailable")
 
     monkeypatch.setattr(cctv_module, "RTSPCamera", MissingCamera)
@@ -91,7 +91,7 @@ def test_clean_stop_finalizes_expected_absence(tmp_path, monkeypatch):
     monkeypatch.setattr(cctv_module, "SessionLocal", sessions)
 
     class FakeCamera:
-        def __init__(self, url):
+        def __init__(self, url, **_kwargs):
             pass
         def read(self):
             return np.zeros((32, 32, 3), dtype=np.uint8)
@@ -111,7 +111,7 @@ def test_clean_stop_finalizes_expected_absence(tmp_path, monkeypatch):
     service.start(session_id, "rtsp://dummy/live")
     service.stop(session_id)
     with sessions() as db:
-        assert db.get(ClassSession, session_id).status == "stopped"
+        assert db.get(ClassSession, session_id).status == "completed"
         records = db.scalars(select(Attendance)).all()
         assert len(records) == 1 and records[0].status == "absent"
 
@@ -121,7 +121,7 @@ def test_backend_shutdown_leaves_session_incomplete_without_absences(tmp_path, m
     monkeypatch.setattr(cctv_module, "SessionLocal", sessions)
 
     class FakeCamera:
-        def __init__(self, url):
+        def __init__(self, url, **_kwargs):
             pass
         def read(self):
             return np.zeros((32, 32, 3), dtype=np.uint8)
@@ -150,7 +150,7 @@ def test_processing_exception_fails_session_without_absences(tmp_path, monkeypat
     monkeypatch.setattr(cctv_module, "SessionLocal", sessions)
 
     class FakeCamera:
-        def __init__(self, url):
+        def __init__(self, url, **_kwargs):
             pass
         def read(self):
             return np.zeros((32, 32, 3), dtype=np.uint8)

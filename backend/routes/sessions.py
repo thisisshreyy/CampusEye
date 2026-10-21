@@ -25,7 +25,8 @@ class SessionCreate(BaseModel):
     camera_url: str | None = Field(default=None, min_length=8, max_length=1000)
     camera_id: int | None = None
     section_id: int
-    student_ids: list[int] | None = None
+    # Omission uses the saved course roster; an explicitly empty roster is invalid.
+    student_ids: list[int] | None = Field(default=None, min_length=1)
 
     @field_validator("camera_url")
     @classmethod

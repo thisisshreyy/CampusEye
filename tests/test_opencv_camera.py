@@ -57,7 +57,7 @@ def test_create_camera_selects_rtsp(monkeypatch):
     capture = FakeCapture()
     monkeypatch.setattr(
         "ai.capture.opencv.cv2.VideoCapture",
-        lambda source: capture,
+        lambda source, *_args: capture,
     )
 
     camera = create_camera("rtsp://camera/stream")

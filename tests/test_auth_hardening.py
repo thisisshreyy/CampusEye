@@ -2,7 +2,7 @@ import hashlib
 import hmac
 import time
 
-from backend.auth import CurrentUser, create_access_token, validate_access_token
+from backend.auth import create_access_token, validate_access_token
 
 
 def test_malformed_utf8_role_hex_is_rejected(monkeypatch):
@@ -19,8 +19,8 @@ def test_malformed_utf8_role_hex_is_rejected(monkeypatch):
     assert validate_access_token(f"Bearer {token}") is None
 
 
-def test_created_access_token_round_trips(monkeypatch):
+def test_created_access_token_round_trips(monkeypatch, admin_user):
     monkeypatch.setenv("AUTH_TOKEN_SECRET", "s" * 32)
     monkeypatch.delenv("ADMIN_USERNAME", raising=False)
-    token = create_access_token(CurrentUser(role="admin"))
-    assert validate_access_token(f"Bearer {token}") == CurrentUser(role="admin")
+    token = create_access_token(admin_user)
+    assert validate_access_token(f"Bearer {token}") == admin_user

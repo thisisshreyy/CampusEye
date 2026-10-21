@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import csv
 import time
+from functools import partial
 from pathlib import Path
 
 import cv2
@@ -87,18 +88,18 @@ def main() -> None:
             raise SystemExit(f"Could not read frame: {path}")
 
         full_ms, full_faces = benchmark(
-            lambda: detector.detect(image),
+            partial(detector.detect, image),
             args.iterations,
         )
         tiled_ms, tiled_faces = benchmark(
-            lambda: tiled.detect(image),
+            partial(tiled.detect, image),
             args.iterations,
         )
 
         faces = tiled.detect(image)
         if faces:
             embedding_ms, embedding_count = benchmark(
-                lambda: encoder.encode_batch(faces, image),
+                partial(encoder.encode_batch, faces, image),
                 args.iterations,
             )
         else:
