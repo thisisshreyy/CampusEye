@@ -62,9 +62,12 @@ if APP_ENV == "production":
         )
     if FACE_DETECTION_MODEL_SHA256 is None or FACE_RECOGNITION_MODEL_SHA256 is None:
         raise RuntimeError("Production requires SHA256 hashes for both AI model files")
-    for _secret_name in ("ADMIN_PASSWORD", "ADMIN_API_TOKEN", "AUTH_TOKEN_SECRET"):
+    for _secret_name in ("ADMIN_API_TOKEN", "AUTH_TOKEN_SECRET"):
         if len(os.getenv(_secret_name, "")) < 24 or "replace-with" in os.getenv(_secret_name, "").lower():
             raise RuntimeError(f"{_secret_name} must be at least 24 characters in production")
+    for _secret_name in ("ADMIN_PASSWORD", "ADMIN_REGISTRATION_TOKEN"):
+        if os.getenv(_secret_name) and (len(os.environ[_secret_name]) < 24 or "replace-with" in os.environ[_secret_name].lower()):
+            raise RuntimeError(f"{_secret_name} must be at least 24 characters when configured in production")
 
 if APP_ENV == "production":
     if not os.getenv("CAMERA_ENCRYPTION_KEYS") or not os.getenv("CAMERA_ALLOWED_NETWORKS"):

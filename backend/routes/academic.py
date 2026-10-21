@@ -17,7 +17,9 @@ router = APIRouter()
 
 def section_access(db, section_id, user):
     """Teachers may operate only the offerings assigned to their account."""
-    section = db.get(CourseSection, section_id)
+    # Starting a lecture shares the course lock with roster edits, so the
+    # session snapshot cannot race with a teacher changing enrollment.
+    section = db.scalar(select(CourseSection).where(CourseSection.id == section_id).with_for_update())
     if section is None:
         raise HTTPException(404, "Course section not found")
     if user.role != "admin" and section.teacher_username != user.username:
@@ -120,10 +122,12 @@ def save_section(payload, db, section=None):
 
     teacher = db.scalar(
         select(UserAccount).where(
-            UserAccount.username == payload.teacher_username, UserAccount.role == "teacher"
+            UserAccount.username == payload.teacher_username, UserAccount.role.in_(["teacher", "admin"]),
+            UserAccount.status == "active"
         )
     )
-    if not teacher and payload.teacher_username != os.getenv("ADMIN_USERNAME", "admin"):
+    legacy_admin = os.getenv("ADMIN_PASSWORD") and payload.teacher_username == os.getenv("ADMIN_USERNAME", "admin")
+    if not teacher and not legacy_admin:
         raise HTTPException(422, "Provision a teacher account before assigning a section")
     ids = set(payload.student_ids)
     if ids != set(db.scalars(select(Student.id).where(Student.id.in_(ids)))):
@@ -146,17 +150,41 @@ def save_section(payload, db, section=None):
     return {"id": section.id}
 
 
-@router.post("/sections", dependencies=[Depends(require_admin)])
-def create_section(payload: SectionCreate, db: Session = Depends(get_db)):
+@router.post("/sections")
+def create_section(payload: SectionCreate, db: Session = Depends(get_db), user: CurrentUser = Depends(require_staff)):
+    # Teacher identity is authoritative; a submitted username cannot grant
+    # ownership to another account or change another teacher's assignment.
+    if user.role == "teacher":
+        payload = payload.model_copy(update={"teacher_username": user.username})
     return save_section(payload, db)
 
 
-@router.put("/sections/{section_id}", dependencies=[Depends(require_admin)])
-def update_section(section_id: int, payload: SectionCreate, db: Session = Depends(get_db)):
-    section = db.get(CourseSection, section_id)
+@router.put("/sections/{section_id}")
+def update_section(section_id: int, payload: SectionCreate, db: Session = Depends(get_db), user: CurrentUser = Depends(require_staff)):
+    section = db.scalar(select(CourseSection).where(CourseSection.id == section_id).with_for_update())
     if section is None:
         raise HTTPException(404, "Course section not found")
+    if user.role == "teacher":
+        if section.teacher_username != user.username:
+            raise HTTPException(403, "This course belongs to another teacher")
+        payload = payload.model_copy(update={"teacher_username": user.username})
+    from backend.models import ClassSession
+    if db.scalar(select(ClassSession.id).where(ClassSession.section_id == section_id, ClassSession.status == "running")):
+        raise HTTPException(409, "Stop the running lecture before changing its course or roster")
     return save_section(payload, db, section)
+
+
+@router.get("/teaching/options")
+def teaching_options(db: Session = Depends(get_db), user: CurrentUser = Depends(require_staff)):
+    """Expose only directory fields needed to select rooms and enroll students.
+
+    Attendance histories, biometric templates and account credentials are not
+    part of the directory; existing record-level authorization still applies.
+    """
+    return {"classrooms": [{"id": row.id, "room_number": row.room_number}
+                           for row in db.scalars(select(Classroom).order_by(Classroom.room_number))],
+            "students": [{"id": row.id, "name": row.name, "roll_no": row.roll_no}
+                         for row in db.scalars(select(Student).order_by(Student.roll_no))]}
 
 
 @router.get("/portal")
@@ -164,6 +192,8 @@ def student_portal(db: Session = Depends(get_db), user: CurrentUser = Depends(re
     """Return only the authenticated student's attendance and analytics."""
     if user.role != "student" or user.student_id is None:
         raise HTTPException(403, "Student account required")
+    if db.get(Student, user.student_id) is None:
+        raise HTTPException(403, "Student profile is no longer available")
     records = db.scalars(
         select(Attendance)
         .where(Attendance.student_id == user.student_id)
@@ -171,7 +201,17 @@ def student_portal(db: Session = Depends(get_db), user: CurrentUser = Depends(re
     ).all()
     from backend.models import ClassSession
     reviewed_ids = set(db.scalars(select(ClassSession.id).where(ClassSession.status == "reviewed")))
+    # Enrollment is filtered by the signed identity, never a client student ID.
+    courses = db.scalars(
+        select(CourseSection).join(SectionEnrollment)
+        .where(SectionEnrollment.student_id == user.student_id)
+        .order_by(CourseSection.course, CourseSection.section)
+    ).all()
     return {"analytics": get_student_analytics(db, user.student_id),
+            "courses": [{"id": course.id, "course": course.course,
+                         "section": course.section, "start_time": course.start_time,
+                         "end_time": course.end_time, "weekdays": course.weekdays}
+                        for course in courses],
             "records": [{"session_id": row.session_id, "date": row.attendance_date,
                          "status": row.status, "reviewed": row.session_id in reviewed_ids} for row in records]}
 
@@ -202,5 +242,6 @@ def update_consent(
 
 @router.get("/accounts", dependencies=[Depends(require_admin)])
 def list_accounts(db: Session = Depends(get_db)):
-    return [{"id": item.id, "username": item.username, "role": item.role, "student_id": item.student_id}
+    return [{"id": item.id, "username": item.username, "role": item.role, "student_id": item.student_id,
+             "status": item.status, "reviewed_by": item.reviewed_by}
             for item in db.scalars(select(UserAccount).order_by(UserAccount.username))]

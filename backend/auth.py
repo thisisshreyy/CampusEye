@@ -30,13 +30,14 @@ class CurrentUser:
             expected_password = os.getenv("ADMIN_PASSWORD", "")
             if expected_password and hmac.compare_digest(password.encode(), expected_password.encode()):
                 return cls("admin", username)
-            return None
         from backend.core.database import SessionLocal
         from backend.models.academic import UserAccount
 
         with SessionLocal() as db:
             account = db.scalar(select(UserAccount).where(UserAccount.username == username))
             if account and verify_password(password, account.password_hash):
+                if account.status != "active":
+                    raise HTTPException(403, "Teacher registration is awaiting administrator approval" if account.status == "pending" else "Account access has been rejected. Contact an administrator.")
                 return cls(account.role, account.username, account.student_id)
         return None
 
@@ -49,7 +50,10 @@ def hash_password(password: str) -> str:
 
 
 def verify_password(password: str, encoded: str) -> bool:
-    salt, digest = encoded.split(":", 1)
+    try:
+        salt, digest = encoded.split(":", 1)
+    except (ValueError, AttributeError):
+        return False
     actual = hashlib.pbkdf2_hmac("sha256", password.encode(), salt.encode(), 600000).hex()
     return hmac.compare_digest(actual, digest)
 
@@ -97,7 +101,10 @@ def validate_access_token(authorization: str | None) -> CurrentUser | None:
         if not 0 < data["issued"] <= now + 60 or now - data["issued"] > AUTH_TOKEN_TTL_SECONDS:
             return None
         user = CurrentUser(data["role"], data["username"], data["student_id"])
-        if user.role == "admin" and user.username == os.getenv("ADMIN_USERNAME", "admin"):
+        # Reject unknown roles before any route can treat them as privileged.
+        if user.role not in {"admin", "teacher", "student"}:
+            return None
+        if user.role == "admin" and os.getenv("ADMIN_PASSWORD") and user.username == os.getenv("ADMIN_USERNAME", "admin"):
             return user
         # Resolve current privileges on every request so deletion or role changes
         # revoke access without waiting for the signed token to expire.
@@ -106,7 +113,7 @@ def validate_access_token(authorization: str | None) -> CurrentUser | None:
 
         with SessionLocal() as db:
             account = db.scalar(select(UserAccount).where(UserAccount.username == user.username))
-            if account and account.role == user.role and account.student_id == user.student_id:
+            if account and account.status == "active" and account.role == user.role and account.student_id == user.student_id:
                 return user
     except (ValueError, KeyError, TypeError, UnicodeDecodeError):
         return None

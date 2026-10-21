@@ -49,13 +49,20 @@ class AttendanceReview(Base):
 
 
 class UserAccount(Base):
-    """Provisioned staff/student login; the environment administrator bootstraps access."""
+    """Database credentials with an approval gate for public teacher signup.
+
+    Existing and administrator-provisioned accounts are active by default.
+    Pending or rejected accounts cannot obtain or use access tokens.
+    """
 
     __tablename__ = "user_accounts"
     id: Mapped[int] = mapped_column(primary_key=True)
     username: Mapped[str] = mapped_column(String(100), unique=True)
     password_hash: Mapped[str] = mapped_column(String(300))
     role: Mapped[str] = mapped_column(String(20))
+    status: Mapped[str] = mapped_column(String(20), default="active", server_default="active")
+    reviewed_by: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     student_id: Mapped[int | None] = mapped_column(
         ForeignKey("students.id", ondelete="CASCADE"), nullable=True
     )

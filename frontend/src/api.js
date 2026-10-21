@@ -60,7 +60,10 @@ async function requestList(path) {
 }
 
 export const api = {
-  login: (username, password) => request("/auth/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username, password }) }),
+  login: (username, password, role) => request("/auth/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username, password, role }) }),
+  registerAccount: (payload) => request("/auth/register", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }),
+  approveTeacher: (id, status) => request(`/accounts/${id}/approval`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ status }) }),
+  teachingOptions: () => request("/teaching/options"),
   me: () => request("/auth/me"),
   health: () => request("/health"),
   aiHealth: () => request("/health/ai"),
@@ -84,7 +87,7 @@ export const api = {
     const suffix = query.toString() ? `?${query.toString()}` : "";
     return requestList(`/attendance${suffix}`);
   },
-  register: (formData) =>
+  registerStudent: (formData) =>
     request("/students/register", {
       method: "POST",
       body: formData,

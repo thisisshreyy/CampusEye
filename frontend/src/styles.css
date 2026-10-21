@@ -210,3 +210,20 @@ h1,h2,h3,p{margin-top:0}h1,h2,h3{color:var(--strong);letter-spacing:-.035em}h1{f
 .camera-roster-field{grid-column:1/-1}
 .camera-roster-field select[multiple]{min-height:150px;max-height:230px;overflow-y:auto}
 .camera-roster-field small{display:block;color:#a8a29b;margin-top:6px;font-size:11px;line-height:1.5}
+
+/* Private workspaces share the dashboard components without the admin navigation. */
+.role-workspace{width:100%;max-width:1440px;margin:0 auto;min-height:100vh;box-sizing:border-box}
+.role-header{display:flex;align-items:center;justify-content:space-between;gap:20px;margin-bottom:24px}
+.role-header h1{margin:8px 0}.role-header p{color:#aaa49c}
+.role-workspace>.panel{margin-top:20px}.role-workspace>.attendance-mode-tabs{margin-bottom:24px}
+@media(max-width:600px){.role-header{align-items:flex-start}.role-header h1{font-size:24px}.role-workspace .attendance-mode-tabs{flex-wrap:wrap}}
+
+/* Signup can contain profile fields; keep every control reachable on small screens. */
+.login-shell{min-height:100vh;height:auto;padding-top:32px;padding-bottom:32px;box-sizing:border-box}
+.auth-mode-switch{margin-top:16px;width:100%}
+.role-workspace fieldset{border:1px solid #38332d;border-radius:10px;margin:16px 0;padding:12px}
+
+/* Review reasons remain readable and explain why a decision cannot be saved. */
+.review-reason{display:block;max-width:720px;margin-top:18px}
+.review-help{font-size:12px;color:#aaa49c;margin:8px 0 14px}
+.secondary-button:disabled{opacity:.5}

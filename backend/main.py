@@ -38,6 +38,7 @@ from backend.routes.academic import router as academic_router
 from backend.routes.cameras import router as cameras_router
 from backend.routes.reviews import router as reviews_router
 from backend.routes.auth import router as auth_router
+from backend.routes.registration import router as registration_router
 from backend.routes.analytics import router as analytics_router
 from backend.routes.classrooms import router as classrooms_router
 from backend.routes.sessions import router as sessions_router
@@ -153,17 +154,20 @@ app = FastAPI(
 @app.middleware("http")
 async def production_auth(request: Request, call_next):
     if request.method != "OPTIONS":
-        public = {"/", "/health", "/health/ready", "/health/ai", "/auth/login"}
+        public = {"/", "/health", "/health/ready", "/health/ai", "/auth/login", "/auth/register"}
         path = request.url.path.rstrip("/") or "/"
         if path not in public:
             user = await run_in_threadpool(validate_access_token, request.headers.get("authorization"))
             if user is None:
                 return JSONResponse(status_code=401, content={"detail": "Authentication required"})
+            if user.role not in {"admin", "teacher", "student"}:
+                return JSONResponse(status_code=403, content={"detail": "Unsupported account role"})
             if user.role == "student" and path not in {"/portal", "/auth/me"}:
                 return JSONResponse(status_code=403, content={"detail": "Use your private student portal"})
             if user.role == "teacher":
                 allowed = (path in {"/auth/me", "/sections", "/cameras", "/classrooms", "/sessions"}
-                           and (request.method == "GET" or path == "/sessions")) or path.startswith(("/sessions/", "/reviews/"))
+                           and (request.method == "GET" or (request.method == "POST" and path in {"/sessions", "/sections"}))) or path.startswith(("/sessions/", "/reviews/"))
+                allowed = allowed or (path == "/teaching/options" and request.method == "GET") or (path.startswith("/sections/") and request.method == "PUT")
                 if not allowed:
                     return JSONResponse(status_code=403, content={"detail": "Use your assigned course sessions"})
     response = await call_next(request)
@@ -182,6 +186,7 @@ app.add_middleware(
 )
 
 app.include_router(auth_router)
+app.include_router(registration_router)
 app.include_router(admin_router)
 app.include_router(analytics_router)
 app.include_router(classrooms_router)

@@ -7,6 +7,17 @@ from backend.models import Attendance, Camera, ClassSession, Classroom, FaceEmbe
 def main() -> None:
     Base.metadata.create_all(bind=engine)
     inspector = inspect(engine)
+    # Existing installations retain active accounts; only new public teacher
+    # registrations enter the approval queue.
+    account_columns = {column["name"] for column in inspector.get_columns("user_accounts")}
+    with engine.begin() as connection:
+        for name, definition in {
+            "status": "VARCHAR(20) NOT NULL DEFAULT 'active'",
+            "reviewed_by": "VARCHAR(100)",
+            "reviewed_at": "TIMESTAMP",
+        }.items():
+            if name not in account_columns:
+                connection.execute(text(f"ALTER TABLE user_accounts ADD COLUMN {name} {definition}"))
 
     attendance_columns = {column["name"] for column in inspector.get_columns("attendance")}
     if "classroom_id" not in attendance_columns:

@@ -83,15 +83,17 @@ function App() {
   };
 
   useEffect(() => {
-    const logout = () => setAuthenticated(false);
+    const logout = () => { setRole(""); setAuthenticated(false); };
     window.addEventListener("campuseye-logout", logout);
     return () => window.removeEventListener("campuseye-logout", logout);
   }, []);
 
   useEffect(() => {
     if (!authenticated) return;
+    let active = true;
     api.me()
       .then((user) => {
+        if (!active) return;
         const resolvedUsername = user.username || "Admin";
         setRole(user.role);
         if (user.role === "admin") refreshData();
@@ -99,12 +101,17 @@ function App() {
         sessionStorage.setItem("campuseye_username", resolvedUsername);
       })
       .catch(() => {
+        if (!active) return;
+        sessionStorage.removeItem("campuseye_access_token");
+        setRole("");
         setAuthenticated(false);
       });
+    return () => { active = false; };
   }, [authenticated]);
 
   if (!authenticated) return <LoginPage onLogin={() => { setRole(""); setAuthenticated(true); }} />;
-  if (!role) return <p>Loading your account…</p>;
+  if (!role) return <p role="status">Loading your account…</p>;
+  if (!["admin", "teacher", "student"].includes(role)) return <p role="alert">This account has an unsupported role. Contact your administrator.</p>;
   if (role !== "admin") return <RoleWorkspace role={role} username={username} onLogout={() => { sessionStorage.removeItem("campuseye_access_token"); setAuthenticated(false); }} />;
 
   const navigate = (nextPage) => {
@@ -631,7 +638,7 @@ function RegisterPage({ onRegistered, onError }) {
 }
 function Field({ label, value, onChange, placeholder, required, disabled, type = "text", children }) { return <label className="field"><span>{label}</span>{children ? <select value={value} onChange={(e) => onChange(e.target.value)} required={required} disabled={disabled}>{children}</select> : <input type={type} value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} required={required} disabled={disabled} />}</label>; }
 
-function AttendancePage({ onResult, classrooms, students, onSetupCourses, onReview }) {
+function AttendancePage({ onResult, classrooms, students, onSetupCourses, onReview, allowDeviceCamera = true }) {
   const [classroomId, setClassroomId] = useState("");
   const [expectedStudentIds, setExpectedStudentIds] = useState([]);
   const [sections, setSections] = useState([]);
@@ -877,7 +884,7 @@ function AttendancePage({ onResult, classrooms, students, onSetupCourses, onRevi
 
       <div className="attendance-mode-tabs">
         <button type="button" className={!deviceModeOpen ? "active" : ""} onClick={() => { stopDeviceCamera(); setDeviceModeOpen(false); setError(""); }}>CCTV Camera (Primary)</button>
-        <button type="button" className={deviceModeOpen ? "active" : ""} onClick={async () => { setDeviceModeOpen(true); await refreshVideoDevices(); setAttendanceCameraChooserOpen(true); }}>Device Camera (Demo)</button>
+        {allowDeviceCamera && <button type="button" className={deviceModeOpen ? "active" : ""} onClick={async () => { setDeviceModeOpen(true); await refreshVideoDevices(); setAttendanceCameraChooserOpen(true); }}>Device Camera (Demo)</button>}
       </div>
 
       {attendanceCameraChooserOpen && deviceModeOpen && <div className="modal-backdrop camera-chooser-backdrop" role="presentation">
@@ -959,7 +966,7 @@ function AttendancePage({ onResult, classrooms, students, onSetupCourses, onRevi
         {classroomId && (!roomSections.length || !roomCameras.length) && <div className="notice">
           <div><strong>CCTV setup is incomplete for this classroom.</strong>
             <p>{!roomSections.length && "Save a course section and select its enrolled students. "}{!roomCameras.length && "Register the classroom's RTSP camera. "}
-              For a laptop webcam or Phone Link, use Device Camera (Demo); course and RTSP setup are not required.</p>
+              {allowDeviceCamera && "For a laptop webcam or Phone Link, use Device Camera (Demo); course and RTSP setup are not required."}</p>
             {onSetupCourses ? <button type="button" className="secondary-button" onClick={onSetupCourses}>Open Courses &amp; Cameras</button> : <p>Ask an administrator to configure this classroom's course and camera.</p>}
           </div>
         </div>}
@@ -1026,23 +1033,60 @@ function ReportsPage({ attendance, students, loading }) {
 
 function AdminPage({ onDataChanged }) {
   const [token, setToken] = useState(""); const [verified, setVerified] = useState(false); const [busy, setBusy] = useState(false); const [message, setMessage] = useState(null);
-  const verify = async () => { setBusy(true); setMessage(null); try { await api.verifyAdmin(token.trim()); setVerified(true); setMessage({ type: "success", text: "Admin token verified. Protected actions are unlocked." }); } catch (error) { setVerified(false); setMessage({ type: "error", text: error.message }); } finally { setBusy(false); } };
-  const clearData = async () => { if (!verified) return; if (!window.confirm("Delete every registered student, face embedding, and attendance record? This cannot be undone.")) return; setBusy(true); setMessage(null); try { const result = await api.clearStudents(token.trim()); setMessage({ type: "success", text: result.message }); onDataChanged(); } catch (error) { setMessage({ type: "error", text: error.message }); } finally { setBusy(false); } };
-  return <section className="form-layout"><div className="panel form-panel"><div className="panel-heading"><div><span className="eyebrow">ADMINISTRATION</span><h3>Protected system controls</h3></div></div><p className="admin-copy">Enter the admin token configured on the backend. The token stays in this page's memory and is never stored in the browser.</p><label className="field"><span>Admin token</span><input type="password" value={token} onChange={(e) => { setToken(e.target.value); setVerified(false); }} placeholder="ADMIN_API_TOKEN" autoComplete="off" /></label><div className="camera-actions"><button className="primary-button" onClick={verify} disabled={busy || !token.trim()}>{busy ? "Checking…" : "Verify Token"}</button>{verified && <span className="mini-status"><i /> Admin verified</span>}</div>{message && <div className={`inline-error ${message.type === "success" ? "inline-success" : ""}`}>{message.text}</div>}</div><div className="panel tips-panel"><span className="eyebrow">DATA MANAGEMENT</span><h3>Clear student data</h3><p className="admin-copy">Remove registered students and their attendance records from the current database.</p><button className="secondary-button danger-button" onClick={clearData} disabled={!verified || busy}>Delete All Student Data</button></div></section>;
+  const verify = async () => { setBusy(true); setMessage(null); try { await api.verifyAdmin(); setVerified(true); setMessage({ type: "success", text: "Admin token verified. Protected actions are unlocked." }); } catch (error) { setVerified(false); setMessage({ type: "error", text: error.message }); } finally { setBusy(false); } };
+  const clearData = async () => { if (!verified) return; if (!window.confirm("Delete every registered student, face embedding, and attendance record? This cannot be undone.")) return; setBusy(true); setMessage(null); try { const result = await api.clearStudents(); setMessage({ type: "success", text: result.message }); onDataChanged(); } catch (error) { setMessage({ type: "error", text: error.message }); } finally { setBusy(false); } };
+  return <section className="form-layout"><div className="panel form-panel"><div className="panel-heading"><div><span className="eyebrow">ADMINISTRATION</span><h3>Protected system controls</h3></div></div><p className="admin-copy">Verify your signed-in administrator account to unlock protected controls.</p><div className="camera-actions"><button className="primary-button" onClick={verify} disabled={busy}>{busy ? "Checking…" : "Verify admin access"}</button>{verified && <span className="mini-status"><i /> Admin verified</span>}</div>{message && <div className={`inline-error ${message.type === "success" ? "inline-success" : ""}`}>{message.text}</div>}</div><div className="panel tips-panel"><span className="eyebrow">DATA MANAGEMENT</span><h3>Clear student data</h3><p className="admin-copy">Remove registered students and their attendance records from the current database.</p><button className="secondary-button danger-button" onClick={clearData} disabled={!verified || busy}>Delete All Student Data</button></div></section>;
 }
 
+/** Signup creates database credentials; privileged teacher access waits for review. */
 function LoginPage({ onLogin }) {
+  const [registering, setRegistering] = useState(false);
+  const [role, setRole] = useState("student");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [adminToken, setAdminToken] = useState("");
+  const [profile, setProfile] = useState({ name: "", roll_no: "", department: "", year: "" });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+  const switchMode = () => { setRegistering(!registering); setError(""); setMessage(""); setPassword(""); setConfirmPassword(""); setAdminToken(""); };
   const submit = async (event) => {
-    event.preventDefault(); setBusy(true); setError("");
-    try { const result = await api.login(username, password); sessionStorage.setItem("campuseye_access_token", result.access_token); sessionStorage.setItem("campuseye_username", result.username || username); onLogin(); }
-    catch (err) { setError(err.message); }
+    event.preventDefault(); setError(""); setMessage("");
+    if (registering && password !== confirmPassword) { setError("Passwords must match."); return; }
+    const normalizedUsername = username.trim();
+    if (registering && !/^[A-Za-z0-9_.@-]+$/.test(normalizedUsername)) {
+      setError("Username must contain only letters, numbers, dots, underscores, @ or hyphens.");
+      return;
+    }
+    setUsername(normalizedUsername);
+    setBusy(true);
+    try {
+      if (registering) {
+        const result = await api.registerAccount({ username: normalizedUsername, password, role, ...(role === "student" ? profile : {}), ...(role === "admin" ? { admin_token: adminToken } : {}) });
+        setRegistering(false); setPassword(""); setConfirmPassword(""); setAdminToken(""); setMessage(result.message);
+      } else {
+        const result = await api.login(normalizedUsername, password, role);
+        sessionStorage.setItem("campuseye_access_token", result.access_token);
+        sessionStorage.setItem("campuseye_username", result.username || username);
+        onLogin();
+      }
+    } catch (err) { setError(err.message); }
     finally { setBusy(false); }
   };
-  return <div className="login-shell"><div className="panel login-card"><div className="brand-mark">CE</div><span className="eyebrow">CAMPUSEYE</span><h1>Welcome back</h1><p>Sign in to manage campus attendance.</p><form onSubmit={submit}><label className="field"><span>Username</span><input value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" required /></label><label className="field"><span>Password</span><input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required /></label>{error && <div className="inline-error">{error}</div>}<button className="primary-button" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button></form></div></div>;
+  return <div className="login-shell"><div className="panel login-card"><div className="brand-mark">CE</div><span className="eyebrow">CAMPUSEYE</span><h1>{registering ? "Create your account" : "Welcome back"}</h1>
+    <p>{registering ? "Students can sign in immediately. Teacher registrations require administrator approval." : "Choose your role to access your workspace."}</p>
+    <form onSubmit={submit}>
+      <Field label={registering ? "Register as" : "Sign in as"} value={role} onChange={(value) => { setRole(value); setAdminToken(""); setError(""); }} disabled={busy} required><option value="student">Student</option><option value="teacher">Teacher</option><option value="admin">Admin</option></Field>
+      <label className="field"><span>Username</span><input value={username} onChange={(e) => setUsername(e.target.value)} maxLength={100} autoComplete="username" disabled={busy} required /></label>
+      {registering && role === "student" && <><p>Use a new roll number. If your student profile already exists, ask an administrator to create and link your login.</p>{[["name", "Full name"], ["roll_no", "Roll number"], ["department", "Department"], ["year", "Year"]].map(([key, label]) => <Field key={key} label={label} value={profile[key]} onChange={(value) => setProfile({ ...profile, [key]: value })} disabled={busy} required />)}</>}
+      <label className="field"><span>{registering ? "Password (at least 12 characters)" : "Password"}</span><input type="password" value={password} onChange={(e) => setPassword(e.target.value)} minLength={registering ? 12 : undefined} maxLength={200} autoComplete={registering ? "new-password" : "current-password"} disabled={busy} required /></label>
+      {registering && <label className="field"><span>Confirm password</span><input type="password" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} autoComplete="new-password" disabled={busy} required /></label>}
+      {registering && role === "admin" && <label className="field"><span>Administrator registration token</span><input type="password" value={adminToken} onChange={(e) => setAdminToken(e.target.value)} autoComplete="off" disabled={busy} required /></label>}
+      {error && <div role="alert" className="inline-error">{error}</div>}{message && <div role="status" className="inline-error inline-success">{message}</div>}
+      <button className="primary-button" disabled={busy}>{busy ? "Please wait…" : registering ? "Create account" : "Sign in"}</button>
+    </form><button type="button" className="secondary-button auth-mode-switch" disabled={busy} onClick={switchMode}>{registering ? "Already registered? Sign in" : "Create an account"}</button>
+  </div></div>;
 }
 
 function EmptyState({ text }) { return <div className="empty-state"><span>○</span><p>{text}</p></div>; }
@@ -1056,27 +1100,60 @@ function ClassroomsPage({ classrooms, onChanged }) {
   return <section className="content-grid"><div className="panel form-panel"><span className="eyebrow">CLASSROOM MANAGEMENT</span><h3>Add a classroom</h3><p>Create rooms yourself, assign the lecture and time, then select the physical camera from the attendance console.</p><form onSubmit={save}><Field label="Classroom number" value={form.room_number} onChange={(v) => setForm({ ...form, room_number: v })} placeholder="e.g. A-204" required /><Field label="Lecture" value={form.lecture} onChange={(v) => setForm({ ...form, lecture: v })} placeholder="e.g. Data Structures" required /><div className="field-grid"><Field label="Start" type="time" value={form.start_time} onChange={(v) => setForm({ ...form, start_time: v })} /><Field label="End" type="time" value={form.end_time} onChange={(v) => setForm({ ...form, end_time: v })} /></div><Field label="Saved camera label (optional)" value={form.camera_name} onChange={(v) => setForm({ ...form, camera_name: v })} placeholder="e.g. Logitech C920" />{error && <div className="inline-error">{error}</div>}<button className="primary-button" disabled={busy}>{busy ? "Creating…" : "Add Classroom"}</button></form></div><div className="panel"><span className="eyebrow">ROOM CONSOLE</span><h3>{classrooms.length} classroom{classrooms.length === 1 ? "" : "s"}</h3>{classrooms.length === 0 ? <EmptyState text="No classrooms configured yet." /> : classrooms.map((room) => <div className="quick-item" key={room.id}><b>Room {room.room_number}</b><span><strong>{room.lecture}</strong> · {room.start_time}–{room.end_time} · {room.present_today} present today</span></div>)}</div></section>;
 }
 
-/** Keep student data isolated and give teachers access to their lecture workflow. */
+/** Render private workspaces using server-resolved roles and scoped API responses. */
 function RoleWorkspace({ role, username, onLogout }) {
-  const [reviewOpen, setReviewOpen] = useState(false);
+  const [page, setPage] = useState("dashboard");
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState(null);
   useEffect(() => {
-    const load = () => (role === "student" ? api.portal() : Promise.all([api.classrooms(), Promise.resolve([])]))
-      .then(setData).catch((err) => setError(err.message));
+    let active = true;
+    let pending = false;
+    // Prevent overlapping refreshes and discard responses after logout/unmount.
+    const load = async () => {
+      if (pending) return;
+      pending = true;
+      try {
+        const result = role === "student" ? await api.portal() : await Promise.all([api.classrooms(), api.sections(), api.sessions()]);
+        if (active) { setData(result); setError(""); }
+      } catch (err) { if (active) setError(err.message); }
+      finally { pending = false; }
+    };
     load();
     const timer = setInterval(load, 15000);
-    return () => clearInterval(timer);
+    return () => { active = false; clearInterval(timer); };
   }, [role]);
-  return <main className="main-content"><h1>{username} · {role}</h1><button className="secondary-button" onClick={onLogout}>Sign out</button>
-    {error && <p className="inline-error">{error}</p>}
-    {role === "student" && data && <section className="panel"><h2>My lecture attendance</h2><p>{data.analytics.attendance_percentage}% of reviewed, non-excused lectures. Pending lectures are excluded.</p>
-      {data.records.map((row, index) => <p key={index}>{row.date} · Lecture {row.session_id || "demo"} · {row.status}{!row.reviewed && " (awaiting lecture approval)"}</p>)}
-    </section>}
-    {role === "teacher" && data && <>
-      <div className="camera-actions"><button className="secondary-button" onClick={() => setReviewOpen(false)}>Mark Attendance</button><button className="secondary-button" onClick={() => setReviewOpen(true)}>Teacher Review</button></div>
-      {reviewOpen ? <TeacherReviewPage /> : <AttendancePage classrooms={data[0]} students={data[1]} onReview={() => setReviewOpen(true)} onResult={() => {}} />}
+  const signOut = () => {
+    sessionStorage.removeItem("campuseye_access_token");
+    sessionStorage.removeItem("campuseye_username");
+    onLogout();
+  };
+  const student = role === "student";
+  const analytics = student ? data?.analytics : null;
+  const courses = data ? (student ? data.courses || [] : data[1]) : [];
+  const days = (value) => String(value).split(",").map((day) => ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][Number(day)]).filter(Boolean).join(", ");
+  return <main className="main-content role-workspace">
+    <header className="role-header"><div><span className="eyebrow">CAMPUSEYE · {student ? "STUDENT" : "TEACHER"}</span><h1>{student ? "My attendance" : "Teacher dashboard"}</h1><p>Welcome, {analytics?.name || username}</p></div><button className="secondary-button" onClick={signOut}>Sign out</button></header>
+    {!student && <nav className="attendance-mode-tabs" aria-label="Teacher workspace">
+      {[["dashboard", "Overview"], ["courses", "My courses"], ["attendance", "Mark attendance"], ["review", "Review attendance"]].map(([key, label]) => <button key={key} className={page === key ? "active" : ""} onClick={() => { setPage(key); setNotice(null); }}>{label}</button>)}
+    </nav>}
+    {error && <p role="alert" className="inline-error">{error}</p>}
+    {notice && <p role="status" className={"inline-error " + (notice.ok ? "inline-success" : "")}>{notice.message}</p>}
+    {!data && !error && <p role="status">Loading your workspace…</p>}
+    {data && (student || page === "dashboard") && <>
+      <section className="stat-grid">
+        {student ? <><StatCard label="Reviewed attendance" value={analytics.total_records ? `${analytics.attendance_percentage}%` : "—"} icon="↗" /><StatCard label="Reviewed lectures" value={analytics.total_records} icon="▤" /><StatCard label="Present (including late)" value={analytics.present_count} icon="✓" /><StatCard label="Absent" value={analytics.absent_count} icon="◌" /></> : <><StatCard label="Assigned courses" value={courses.length} icon="▤" /><StatCard label="Assigned classrooms" value={data[0].length} icon="▦" /><StatCard label="Live sessions" value={data[2].filter((row) => row.status === "running").length} icon="◉" /><StatCard label="Awaiting lecture approval" value={data[2].filter((row) => row.status !== "running" && row.status !== "reviewed").length} icon="✓" /></>}
+      </section>
+      <section className="panel"><h2>{student ? "My courses" : "Assigned courses & rosters"}</h2>
+        {!courses.length ? <EmptyState text={student ? "You are not enrolled in any courses yet. Contact your administrator." : "No courses are assigned to your account yet. Ask an administrator to assign a course, roster, and camera."} /> : <div className="table-wrap"><table><thead><tr><th>Course</th><th>Section</th><th>Schedule</th>{!student && <th>Enrolled students</th>}</tr></thead><tbody>{courses.map((course) => <tr key={course.id}><td>{course.course}</td><td>{course.section}</td><td>{days(course.weekdays)} · {course.start_time}–{course.end_time}</td>{!student && <td>{course.student_ids.length}</td>}</tr>)}</tbody></table></div>}
+      </section>
+      {student && <section className="panel"><h2>My attendance history</h2><p>Percentages include reviewed lectures only. Pending lectures, excused attendance, and device-camera demo marks are excluded.</p>
+        {!data.records.length ? <EmptyState text="No attendance records yet." /> : <div className="table-wrap"><table><thead><tr><th>Date</th><th>Lecture</th><th>Status</th><th>Approval</th></tr></thead><tbody>{data.records.map((row, index) => <tr key={index}><td>{row.date}</td><td>{row.session_id ? `Lecture ${row.session_id}` : "Device camera"}</td><td>{row.status}</td><td>{row.session_id ? (row.reviewed ? "Reviewed" : "Awaiting approval") : "Demo record"}</td></tr>)}</tbody></table></div>}
+      </section>}
     </>}
+    {data && !student && page === "courses" && <TeacherCourses username={username} />}
+    {data && !student && page === "attendance" && <AttendancePage classrooms={data[0]} students={[]} allowDeviceCamera={false} onReview={() => setPage("review")} onResult={setNotice} />}
+    {data && !student && page === "review" && <TeacherReviewPage />}
   </main>;
 }
 
@@ -1111,7 +1188,7 @@ function SessionReview() {
   }, [id]);
   const act = async (action) => {
     setBusy(true); setError(""); setMessage("");
-    try { const result = await action(); setMessage(result.status === "reviewed" ? "Lecture approved successfully." : "Attendance decision saved successfully."); await reload(); } catch (err) { setError(err.message); } finally { setBusy(false); }
+    try { const result = await action(); setMessage(result.status === "reviewed" ? "Lecture approved successfully." : result.status === "camera_stopped" ? "Camera stopped. Review every student before approving the lecture." : "Attendance decision saved successfully."); await reload(); } catch (err) { setError(err.message); } finally { setBusy(false); }
   };
   const selected = sessions.find((item) => String(item.id) === String(id));
   return <section className="panel"><h2>Teacher review</h2><p>Verify physical attendance using classroom observations or a roll call. Unknown, occluded, missed, or spoofed faces require a human decision. Liveness detection is future work.</p>
@@ -1119,6 +1196,8 @@ function SessionReview() {
     {sessions.length === 0 && <p>No CCTV lecture sessions yet. To review browser-camera attendance, select Device camera attendance above.</p>}
     {message && <div role="status" className="inline-error inline-success">{message}</div>}
     {error && <p className="inline-error">{error}</p>}
+    {/* A running lecture remains recoverable after navigation or a page reload. */}
+    {selected?.status === "running" && <button className="secondary-button" disabled={busy} onClick={() => act(async () => { await api.stopSession(id); return { status: "camera_stopped" }; })}>Stop camera to review attendance</button>}
     {records.map((row) => <div className="panel" key={row.student_id}><strong>{row.roll_no} · {row.name} · {row.status}</strong>
       <p>{events.some((event) => event.student_id === row.student_id) ? "Face candidate recorded; verify identity and physical presence." : "No identity evidence. Do not infer absence from the camera."}</p>
       <input aria-label={`Review reason for ${row.name}`} placeholder="Reason / how attendance was verified" maxLength={500} value={reasons[row.student_id] || ""} onChange={(event) => setReasons({ ...reasons, [row.student_id]: event.target.value })} />
@@ -1161,7 +1240,7 @@ function AcademicPage({ students, classrooms }) {
     } finally { setBusy(false); }
   };
   const confirmation = (key) => feedback[key] && <div role={feedback[key].type === "error" ? "alert" : "status"} aria-live="polite" className={"inline-error " + (feedback[key].type === "success" ? "inline-success" : "")}>{feedback[key].text}</div>;
-  return <section className="panel"><h2>Courses, enrollment, cameras and accounts</h2><p>Each session is one lecture. Timetables describe expected weekly meeting times; starting a session remains a teacher action. Camera networks and privacy policy must be configured before deployment.</p><p role="status">{message}</p>{confirmation("general")}
+  return <section className="panel"><h2>Courses, enrollment, cameras and accounts</h2><p>Each session is one lecture. Timetables describe expected weekly meeting times; starting a session remains a teacher action. Camera networks and privacy policy must be configured before deployment.</p><p role="status">{message}</p>{confirmation("general")}<TeacherApprovals accounts={accounts} onChanged={reload} />
     <form onSubmit={(event) => save(event, () => api.createAccount({ ...account, student_id: account.role === "student" ? Number(account.student_id) : null }).then(() => setAccount({ ...account, password: "" })))}><h3>Provision account</h3>
       <Field label="Username" value={account.username} onChange={(value) => setAccount({ ...account, username: value })} required />
       <Field label="Password (12+ characters)" type="password" value={account.password} onChange={(value) => setAccount({ ...account, password: value })} required />
@@ -1169,7 +1248,7 @@ function AcademicPage({ students, classrooms }) {
       {account.role === "student" && <Field label="Student" value={account.student_id} onChange={(value) => setAccount({ ...account, student_id: value })} required><option value="">Choose student</option>{students.map((item) => <option key={item.id} value={item.id}>{item.roll_no} · {item.name}</option>)}</Field>}
       <button className="primary-button" disabled={busy}>Create account</button>
     </form>
-    <details><summary>Manage access</summary>{accounts.map((user) => <p key={user.id}>{user.username} · {user.role} <button type="button" disabled={busy} onClick={(event) => { if (window.confirm(`Revoke access for ${user.username}?`)) save(event, () => api.deleteAccount(user.id)); }}>Revoke account</button></p>)}</details>
+    <details><summary>Manage access</summary>{accounts.map((user) => <p key={user.id}>{user.username} · {user.role} · {user.status} <button type="button" disabled={busy} onClick={(event) => { if (window.confirm(`Revoke access for ${user.username}?`)) save(event, () => api.deleteAccount(user.id)); }}>Revoke account</button></p>)}</details>
     <form onSubmit={(event) => save(event, () => api.consent(consentStudent, true))}><h3>Biometric consent</h3><p>Existing enrollment is excluded from recognition until documented consent is recorded. Withdrawal deletes face templates immediately; manual attendance remains available.</p>
       <Field label="Student" value={consentStudent} onChange={setConsentStudent} required><option value="">Choose student</option>{students.map((item) => <option key={item.id} value={item.id}>{item.roll_no} · {item.name}</option>)}</Field>
       <button className="primary-button" disabled={busy || !consentStudent}>Record documented consent</button>
@@ -1226,10 +1305,21 @@ function DeviceAttendanceReview({ onChanged }) {
   const [loading, setLoading] = useState(true);
   const reload = async () => { setRecords(await api.deviceReviews()); };
   useEffect(() => { reload().catch((err) => setMessage({ type: "error", text: err.message })).finally(() => setLoading(false)); }, []);
+  const [reasonErrors, setReasonErrors] = useState({});
+  const reasonInputs = useRef({});
   const review = async (row, status) => {
+    // Keep invalid actions actionable: explain the missing audit reason and
+    // focus its field instead of leaving an apparently unresponsive button.
+    const reason = (reasons[row.id] || "").trim();
+    if (reason.length < 5) {
+      setReasonErrors((current) => ({ ...current, [row.id]: "Enter at least 5 characters explaining how attendance was verified." }));
+      reasonInputs.current[row.id]?.focus();
+      return;
+    }
+    setReasonErrors((current) => ({ ...current, [row.id]: "" }));
     setBusy(true); setMessage(null);
     try {
-      await api.reviewDevice(row.id, status, reasons[row.id]);
+      await api.reviewDevice(row.id, status, reason);
       setMessage({ type: "success", text: `Review saved for ${row.name}: ${status}.` });
       try { await reload(); } catch (err) { setMessage({ type: "error", text: "Review saved, but the list could not refresh: " + err.message }); }
       onChanged?.();
@@ -1240,8 +1330,78 @@ function DeviceAttendanceReview({ onChanged }) {
     {loading ? <p>Loading attendance…</p> : records.length === 0 ? <p>No device-camera attendance records are available for your assigned students. CCTV attendance is under the other tab.</p> : records.map((row) => <div className="panel" key={row.id}>
       <h3>{row.name} · {row.roll_no}</h3><p>Room {row.room} · {row.date} · {row.status} · {row.reviewed ? "Reviewed" : "Awaiting teacher review"}</p>
       {row.reviewed && <p>Last reviewed by {row.actor}: {row.reason}</p>}
-      <input aria-label={`Review reason for ${row.name}`} placeholder="How was attendance verified? (5+ characters)" maxLength={500} value={reasons[row.id] || ""} onChange={(event) => setReasons({ ...reasons, [row.id]: event.target.value })} />
-      <div className="camera-actions">{["present", "absent", "excused"].map((status) => <button key={status} className="secondary-button" disabled={busy || (reasons[row.id] || "").trim().length < 5} onClick={() => review(row, status)}>Confirm {status}</button>)}</div>
+      <label className="field review-reason"><span>How was attendance verified?</span>
+        <input ref={(element) => { if (element) reasonInputs.current[row.id] = element; else delete reasonInputs.current[row.id]; }} aria-label={`Review reason for ${row.name}`} aria-describedby={`review-help-${row.id}`} aria-invalid={Boolean(reasonErrors[row.id])} placeholder="For example: Confirmed during classroom roll call" maxLength={500} disabled={busy} value={reasons[row.id] || ""} onChange={(event) => { setReasons((current) => ({ ...current, [row.id]: event.target.value })); setReasonErrors((current) => ({ ...current, [row.id]: "" })); }} />
+      </label>
+      <p id={`review-help-${row.id}`} className={reasonErrors[row.id] ? "inline-error" : "review-help"} role={reasonErrors[row.id] ? "alert" : undefined}>{reasonErrors[row.id] || "A reason of at least 5 characters is required before confirming attendance."}</p>
+      <div className="camera-actions">{["present", "absent", "excused"].map((status) => <button type="button" key={status} className="secondary-button" disabled={busy} onClick={() => review(row, status)}>{busy ? "Saving…" : `Confirm ${status}`}</button>)}</div>
     </div>)}
+  </section>;
+}
+
+/** Administrators review public teacher registrations without exposing passwords. */
+function TeacherApprovals({ accounts, onChanged }) {
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const pending = accounts.filter((account) => account.role === "teacher" && account.status === "pending");
+  const decide = async (id, status) => {
+    setBusy(true); setMessage("");
+    try {
+      await api.approveTeacher(id, status);
+      setMessage(status === "active" ? "Teacher approved. They can now sign in." : "Teacher registration rejected.");
+      await onChanged();
+    } catch (error) { setMessage(error.message); }
+    finally { setBusy(false); }
+  };
+  return <section className="panel"><h3>Teacher registration approvals ({pending.length})</h3>
+    <p>Only approved teachers can sign in, create courses, enroll students, and manage attendance for their assignments.</p>
+    {message && <p role="status">{message}</p>}
+    {!pending.length ? <p>No teacher registrations are awaiting approval.</p> : pending.map((account) => <div className="quick-item" key={account.id}><strong>{account.username}</strong><div className="camera-actions"><button type="button" className="primary-button" disabled={busy} onClick={() => decide(account.id, "active")}>Approve teacher</button><button type="button" className="secondary-button" disabled={busy} onClick={() => decide(account.id, "rejected")}>Reject</button></div></div>)}
+  </section>;
+}
+
+/** Approved teachers own their course changes; the API enforces that ownership. */
+function TeacherCourses({ username }) {
+  const empty = () => ({ course: "", section: "", teacher_username: username, classroom_id: "", weekdays: [0, 1, 2, 3, 4], start_time: "09:00", end_time: "10:00", student_ids: [] });
+  const [form, setForm] = useState(empty);
+  const [id, setId] = useState("");
+  const [courses, setCourses] = useState([]);
+  const [options, setOptions] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let active = true;
+    Promise.all([api.sections(), api.teachingOptions()]).then(([saved, directory]) => { if (active) { setCourses(saved); setOptions(directory); } }).catch((err) => { if (active) setError(err.message); });
+    return () => { active = false; };
+  }, []);
+  const save = async (event) => {
+    event.preventDefault(); setBusy(true); setError(""); setMessage("");
+    try {
+      const result = await api.saveSection({ ...form, classroom_id: Number(form.classroom_id), teacher_username: username }, id);
+      setId(String(result.id)); setMessage("Course saved and assigned to you. The administrator can view this assignment immediately.");
+      try { setCourses(await api.sections()); } catch (err) { setError("Course saved, but the list could not refresh: " + err.message); }
+    } catch (err) { setError(err.message); }
+    finally { setBusy(false); }
+  };
+  const edit = (course) => {
+    setId(String(course.id));
+    setForm({ ...course, classroom_id: String(course.classroom_id), weekdays: String(course.weekdays).split(",").map(Number) });
+    setError(""); setMessage("");
+  };
+  return <section className="panel"><h2>My courses & rosters</h2><p>Create a course to assign it to yourself. Changes take effect immediately. Administrators can view and reassign all courses.</p>
+    {error && <p role="alert" className="inline-error">{error}</p>}{message && <p role="status" className="inline-error inline-success">{message}</p>}
+    {!options ? <p role="status">{error ? "Course setup could not load. Reopen My courses to retry." : "Loading course setup…"}</p> : <form onSubmit={save}>
+      <h3>{id ? "Edit course" : "Create course"}</h3>
+      <div className="field-grid"><Field label="Course" value={form.course} onChange={(value) => setForm({ ...form, course: value })} disabled={busy} required /><Field label="Section" value={form.section} onChange={(value) => setForm({ ...form, section: value })} disabled={busy} required /></div>
+      <Field label="Classroom" value={form.classroom_id} onChange={(value) => setForm({ ...form, classroom_id: value })} disabled={busy} required><option value="">Choose a classroom</option>{options.classrooms.map((room) => <option key={room.id} value={room.id}>Room {room.room_number}</option>)}</Field>
+      {!options.classrooms.length && <p>Ask an administrator to add a classroom before creating a course.</p>}
+      <div className="field-grid"><Field label="Start time" type="time" value={form.start_time} onChange={(value) => setForm({ ...form, start_time: value })} disabled={busy} required /><Field label="End time" type="time" value={form.end_time} onChange={(value) => setForm({ ...form, end_time: value })} disabled={busy} required /></div>
+      <fieldset disabled={busy}><legend>Meeting days</legend><div className="camera-actions">{["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((label, day) => <label key={day}><input type="checkbox" checked={form.weekdays.includes(day)} onChange={(event) => setForm({ ...form, weekdays: event.target.checked ? [...form.weekdays, day] : form.weekdays.filter((value) => value !== day) })} /> {label}</label>)}</div></fieldset>
+      <label className="field camera-roster-field"><span>Enrolled students (select one or more)</span><select multiple size={7} required disabled={busy} value={form.student_ids.map(String)} onChange={(event) => setForm({ ...form, student_ids: Array.from(event.target.selectedOptions, (option) => Number(option.value)) })}>{options.students.map((student) => <option key={student.id} value={student.id}>{student.roll_no} · {student.name}</option>)}</select><small>Hold Ctrl or Command to select multiple students. Student profiles must exist before enrollment.</small></label>
+      <div className="camera-actions"><button className="primary-button" disabled={busy || !form.weekdays.length}>{busy ? "Saving…" : "Save course"}</button><button type="button" className="secondary-button" disabled={busy} onClick={() => { setId(""); setForm(empty()); setMessage(""); setError(""); }}>New course</button></div>
+    </form>}
+    <h3>Assigned to {username} ({courses.length})</h3>
+    {!courses.length ? <p>No courses assigned yet.</p> : courses.map((course) => <div className="quick-item" key={course.id}><div><strong>{course.course} · {course.section}</strong><p>{course.start_time}–{course.end_time} · {course.student_ids.length} enrolled students</p></div><button type="button" className="secondary-button" disabled={busy} onClick={() => edit(course)}>Edit course & roster</button></div>)}
   </section>;
 }
