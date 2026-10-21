@@ -1,0 +1,62 @@
+services:
+  backend:
+    build: .
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      FACE_DETECTION_MODEL_PATH: ${FACE_DETECTION_MODEL_PATH:-}
+      FACE_RECOGNITION_MODEL_PATH: ${FACE_RECOGNITION_MODEL_PATH:-}
+      AI_EXECUTION_PROVIDERS: ${AI_EXECUTION_PROVIDERS:-CPUExecutionProvider}
+      FACE_DETECTION_MODEL_SHA256: ${FACE_DETECTION_MODEL_SHA256:-}
+      FACE_RECOGNITION_MODEL_SHA256: ${FACE_RECOGNITION_MODEL_SHA256:-}
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-5}
+      DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-10}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@db:5432/${POSTGRES_DB:-ai_attendance}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?ADMIN_PASSWORD must be set}
+      ADMIN_API_TOKEN: ${ADMIN_API_TOKEN:?ADMIN_API_TOKEN must be set}
+      AUTH_TOKEN_SECRET: ${AUTH_TOKEN_SECRET:?AUTH_TOKEN_SECRET must be set}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8080}
+      FACE_MATCH_THRESHOLD: ${FACE_MATCH_THRESHOLD:-0.45}
+      FACE_DETECTION_CONFIDENCE: ${FACE_DETECTION_CONFIDENCE:-0.5}
+      MIN_FACE_SIZE: ${MIN_FACE_SIZE:-80}
+      MAX_UPLOAD_SIZE_MB: ${MAX_UPLOAD_SIZE_MB:-10}
+      CCTV_MAX_DISCONNECT_SECONDS: ${CCTV_MAX_DISCONNECT_SECONDS:-30}
+      VISION_DETECTION_INTERVAL_MS: ${VISION_DETECTION_INTERVAL_MS:-100}
+      VISION_TILE_WIDTH: ${VISION_TILE_WIDTH:-960}
+      VISION_TILE_HEIGHT: ${VISION_TILE_HEIGHT:-540}
+      VISION_TILE_OVERLAP_PERCENT: ${VISION_TILE_OVERLAP_PERCENT:-20}
+    volumes:
+      - ./models:/models:ro
+    ports: ["8000:8000"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    depends_on:
+      db:
+        condition: service_healthy
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-ai_attendance}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+    ports: ["5432:5432"]
+    volumes: [attendance_db:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-ai_attendance}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+  frontend:
+    build:
+      context: .
+      args:
+        VITE_API_URL: ${VITE_API_URL:-}
+    ports: ["8080:80"]
+    depends_on:
+      backend:
+        condition: service_healthy
+volumes:
+  attendance_db:

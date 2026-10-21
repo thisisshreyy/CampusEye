@@ -1,0 +1,107 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  backend-tests:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: campus_eye_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d campus_eye_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Initialize PostgreSQL schema
+        env:
+          ADMIN_API_TOKEN: ci-test-token
+          DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/campus_eye_test
+        run: python -m backend.init_db
+
+      - name: Run unit tests
+        env:
+          ADMIN_API_TOKEN: ci-test-token
+          AUTH_TOKEN_SECRET: ci-test-secret
+          DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/campus_eye_test
+        run: pytest -q
+
+      - name: Compile Python sources
+        run: python -m compileall -q backend ai tests benchmarks
+
+      - name: Validate benchmark CLI
+        run: PYTHONPATH=. python benchmarks/vision_suite.py --help
+
+      - name: Run Ruff checks
+        run: ruff check backend ai tests benchmarks
+
+      - name: Verify API registration
+        env:
+          ADMIN_API_TOKEN: ci-test-token
+          AUTH_TOKEN_SECRET: ci-test-secret
+          DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/campus_eye_test
+        run: >-
+          python -c "from backend.main import app; paths={path.rstrip('/') or '/' for path in __import__('backend.main', fromlist=['app']).app.openapi()['paths']};
+          required={'/','/health','/health/ready','/students','/attendance','/attendance/recognize','/sessions','/students/register/multi'};
+          missing=required-paths; assert not missing, f'Missing API routes: {sorted(missing)}'"
+
+  frontend-build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build frontend
+        run: npm run build
+
+  container-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Validate production Compose configuration
+        env:
+          POSTGRES_PASSWORD: ci-postgres-password
+          ADMIN_PASSWORD: ci-admin-password
+          ADMIN_API_TOKEN: ci-admin-api-token
+          AUTH_TOKEN_SECRET: ci-auth-token-secret
+        run: docker compose -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.gpu.yml config >/dev/null
+
+      - name: Build backend image
+        run: docker build --tag campuseye-backend:ci .
+
+      - name: Build frontend image
+        run: docker build --tag campuseye-frontend:ci --build-arg VITE_API_URL=http://localhost:8000 -f frontend/Dockerfile .

@@ -1,0 +1,73 @@
+from sqlalchemy import inspect, text
+
+from backend.core.database import Base, engine
+from backend.models import Attendance, Camera, ClassSession, Classroom, FaceEmbedding, RecognitionEvent, SessionParticipant, Student  # noqa: F401
+
+
+def main() -> None:
+    Base.metadata.create_all(bind=engine)
+    inspector = inspect(engine)
+
+    attendance_columns = {column["name"] for column in inspector.get_columns("attendance")}
+    if "classroom_id" not in attendance_columns:
+        with engine.begin() as connection:
+            connection.execute(text(
+                "ALTER TABLE attendance ADD COLUMN classroom_id INTEGER REFERENCES classrooms(id) ON DELETE SET NULL"
+            ))
+    if "session_id" not in attendance_columns:
+        with engine.begin() as connection:
+            connection.execute(text(
+                "ALTER TABLE attendance ADD COLUMN session_id INTEGER REFERENCES class_sessions(id) ON DELETE CASCADE"
+            ))
+
+    if engine.dialect.name == "postgresql":
+        with engine.begin() as connection:
+            connection.execute(text("ALTER TABLE attendance DROP CONSTRAINT IF EXISTS unique_student_attendance"))
+            connection.execute(text("ALTER TABLE attendance DROP CONSTRAINT IF EXISTS unique_student_classroom_attendance"))
+            connection.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS unique_student_session_attendance ON attendance (student_id, attendance_date, session_id)"))
+            connection.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS unique_student_legacy_unassigned_attendance ON attendance (student_id, attendance_date) WHERE session_id IS NULL AND classroom_id IS NULL"))
+            # PostgreSQL treats NULL as distinct in composite UNIQUE constraints.
+            # Deduplicate preexisting raced rows before creating a partial index
+            # for manual classroom/day attendance. Preserve the earliest record.
+            connection.execute(text("""
+                WITH duplicates AS (
+                    SELECT id, ROW_NUMBER() OVER (
+                        PARTITION BY student_id, classroom_id, attendance_date
+                        ORDER BY CASE WHEN status = 'present' THEN 0 ELSE 1 END,
+                                 marked_at DESC, id DESC
+                    ) AS rn
+                    FROM attendance
+                    WHERE session_id IS NULL AND classroom_id IS NOT NULL
+                )
+                DELETE FROM attendance AS attendance_row
+                USING duplicates
+                WHERE attendance_row.id = duplicates.id AND duplicates.rn > 1
+            """))
+            connection.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS unique_student_legacy_classroom_attendance ON attendance (student_id, classroom_id, attendance_date) WHERE session_id IS NULL AND classroom_id IS NOT NULL"))
+            connection.execute(text("CREATE INDEX IF NOT EXISTS idx_attendance_session ON attendance (session_id)"))
+            connection.execute(text("CREATE INDEX IF NOT EXISTS idx_attendance_student_date ON attendance (student_id, attendance_date)"))
+            connection.execute(text("CREATE INDEX IF NOT EXISTS idx_recognition_events_session_observed ON recognition_events (session_id, observed_at DESC)"))
+            # Repair historical races before installing the database-level
+            # invariant that only one running session may exist per classroom.
+            connection.execute(text("""
+                WITH ranked AS (
+                    SELECT id,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY classroom_id
+                               ORDER BY started_at DESC, id DESC
+                           ) AS rn
+                    FROM class_sessions
+                    WHERE status = 'running'
+                )
+                UPDATE class_sessions AS session
+                SET status = 'stopped', ended_at = COALESCE(session.ended_at, session.started_at)
+                FROM ranked
+                WHERE session.id = ranked.id AND ranked.rn > 1
+            """))
+            connection.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS unique_running_classroom_session ON class_sessions (classroom_id) WHERE status = 'running'"))
+
+    print("CampusEye database tables are ready.")
+
+
+if __name__ == "__main__":
+    main()

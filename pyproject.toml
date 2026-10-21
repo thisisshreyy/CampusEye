@@ -1,0 +1,16 @@
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+# FastAPI dependency declarations are intentionally function calls in defaults.
+# The existing persistence layer uses naive UTC timestamps/dates; timezone migration
+# will be handled with the production data model rather than changing semantics in lint cleanup.
+ignore = [
+    "B008",
+    "DTZ005",
+    "DTZ007",
+    "DTZ011",
+    "I001",
+    "UP037",
+]

@@ -1,0 +1,12 @@
+{
+  "name": "CampusEye - Smart Attendance",
+  "short_name": "CampusEye",
+  "description": "AI-powered campus attendance and student intelligence system.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0b1020",
+  "theme_color": "#0b1020",
+  "orientation": "portrait-primary",
+  "scope": "/",
+  "lang": "en"
+}

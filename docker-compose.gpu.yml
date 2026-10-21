@@ -1,0 +1,8 @@
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile.gpu
+    environment:
+      AI_EXECUTION_PROVIDERS: ${AI_EXECUTION_PROVIDERS:-CUDAExecutionProvider,CPUExecutionProvider}
+    gpus: all
