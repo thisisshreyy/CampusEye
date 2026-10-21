@@ -21,7 +21,7 @@ from ai.vision.temporal import TemporalConfirmation
 from backend.core.database import SessionLocal
 from backend.core.time import now_local
 from backend.models import ClassSession, RecognitionEvent, SessionParticipant
-from backend.services.attendance_service import finalize_session_attendance
+from backend.services.attendance_service import finalize_session_attendance, mark_attendance
 
 logger = logging.getLogger("campuseye.cctv")
 
@@ -193,7 +193,7 @@ class CCTVService:
                 unknown_tracks.intersection_update(active_tracks)
 
                 with SessionLocal() as db:
-                    session = db.get(ClassSession, session_id)
+                    session = db.scalar(select(ClassSession).where(ClassSession.id == session_id).with_for_update())
                     if session is None or session.status != "running":
                         break
                     dirty = False
@@ -212,6 +212,10 @@ class CCTVService:
                         if student_id is not None:
                             track_identities[face.track_id] = student_id
                             unknown_tracks.discard(face.track_id)
+                            # Temporal confirmation and roster membership are
+                            # required before recognition can grant attendance.
+                            mark_attendance(db, student_id, session.classroom_id, session_id, commit=False)
+                            dirty = True
                         else:
                             unknown_tracks.add(face.track_id)
                         if event_count >= 5000:
@@ -222,8 +226,8 @@ class CCTVService:
                             student_id=student_id,
                             track_id=face.track_id,
                             score=float(score),
-                            confirmed=False,
-                            message="Identity candidate; teacher verification required" if student_id is not None else "Unknown, ambiguous or unassigned face",
+                            confirmed=student_id is not None,
+                            message="Automatically marked present after stable recognition" if student_id is not None else "Unknown, ambiguous or unassigned face",
                         ))
                         dirty = True
                     if dirty:
@@ -243,8 +247,9 @@ class CCTVService:
                 with SessionLocal() as db:
                     session = db.get(ClassSession, session_id)
                     if session is not None and session.status == "running":
-                        # Stopping the camera never decides attendance. Every roster
-                        # member remains pending until a teacher reviews evidence.
+                        # Only an explicitly ended, successfully captured lecture
+                        # may assign absences. Failed/interrupted streams stay open
+                        # for recovery rather than manufacturing absent students.
                         if failed or not received_frame or not stop.is_set():
                             session.status = "failed"
                         elif interrupted or not finalize_requested.is_set():
@@ -253,7 +258,7 @@ class CCTVService:
                             session.status = "incomplete"
                         else:
                             finalize_session_attendance(db, session_id)
-                            session.status = "stopped"
+                            session.status = "completed"
                         session.ended_at = now_local()
                         db.commit()
             except Exception:  # noqa: BLE001

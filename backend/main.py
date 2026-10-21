@@ -19,7 +19,6 @@ from ai.config import (
     FACE_RECOGNITION_MODEL_PATH,
     FACE_DETECTION_MODEL_SHA256,
     FACE_RECOGNITION_MODEL_SHA256,
-    MAX_UPLOAD_SIZE_MB,
     AI_EXECUTION_PROVIDERS,
 )
 from ai.detection.detector import FaceDetector
@@ -27,7 +26,6 @@ from ai.embeddings.encoder import FaceEncoder
 from ai.model_integrity import verify_sha256
 from ai.validation.quality import FaceQualityValidator
 from ai.validation.detection_quality import FaceDetectionQualityGate
-from ai.validation.enrollment_quality import validate_enrollment_image
 from backend.core.database import SessionLocal, get_db
 from backend.core.time import now_local
 from starlette.concurrency import run_in_threadpool
@@ -42,7 +40,13 @@ from backend.routes.registration import router as registration_router
 from backend.routes.analytics import router as analytics_router
 from backend.routes.classrooms import router as classrooms_router
 from backend.routes.sessions import router as sessions_router
+from backend.routes.device_sessions import router as device_sessions_router
+from backend.services.enrollment_service import (
+    extract_enrollment_samples,
+    validate_upload as _validate_upload,
+)
 from backend.services.cctv_service import CCTVService
+from backend.services.device_lecture_service import DeviceLectureService
 from backend.schemas import (
     AttendanceMarkRequest,
     AttendanceRecordResponse,
@@ -80,29 +84,6 @@ def _cors_origins():
     return [origin.strip() for origin in raw.split(",") if origin.strip()]
 
 
-def _validate_embedding_diversity(embeddings) -> None:
-    if len(embeddings) < 2:
-        return
-    matrix = np.vstack([np.asarray(item, dtype=np.float32) for item in embeddings])
-    similarities = matrix @ matrix.T
-    upper = similarities[np.triu_indices(len(matrix), k=1)]
-    if upper.size and float(np.max(upper)) >= 0.998:
-        raise ValueError("Enrollment samples are too similar; provide different face angles or lighting")
-
-
-def _validate_upload(file: UploadFile, image_bytes: bytes):
-    if not image_bytes:
-        return "Image file is empty"
-    if len(image_bytes) > MAX_UPLOAD_SIZE_MB * 1024 * 1024:
-        return f"Image file is too large ({MAX_UPLOAD_SIZE_MB} MB maximum)"
-
-    allowed_types = {"image/jpeg", "image/png", "image/webp"}
-    if file.content_type and file.content_type not in allowed_types:
-        return "Unsupported image type. Use JPEG, PNG, or WebP"
-
-    return None
-
-
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     app.state.ai_ready = False
@@ -129,12 +110,19 @@ async def lifespan(app: FastAPI):
                 session.status = "incomplete"
                 session.ended_at = now_local()
             db.commit()
+        app.state.device_lecture_service = DeviceLectureService(
+            app.state.detector, app.state.encoder, app.state.recognition_service,
+            app.state.cctv_service._inference_lock,
+        )
+        app.state.device_lecture_service.start_monitor()
         app.state.ai_ready = True
         logger.info("AI models loaded successfully")
     except Exception:
         logger.exception("AI model initialization failed")
         raise
     yield
+    if hasattr(app.state, "device_lecture_service"):
+        app.state.device_lecture_service.shutdown()
     if hasattr(app.state, "cctv_service"):
         app.state.cctv_service.stop_all()
     logger.info("Shutting down CampusEye API")
@@ -154,7 +142,7 @@ app = FastAPI(
 @app.middleware("http")
 async def production_auth(request: Request, call_next):
     if request.method != "OPTIONS":
-        public = {"/", "/health", "/health/ready", "/health/ai", "/auth/login", "/auth/register"}
+        public = {"/", "/health", "/health/ready", "/health/ai", "/auth/login", "/auth/register", "/auth/register/student"}
         path = request.url.path.rstrip("/") or "/"
         if path not in public:
             user = await run_in_threadpool(validate_access_token, request.headers.get("authorization"))
@@ -191,6 +179,7 @@ app.include_router(admin_router)
 app.include_router(analytics_router)
 app.include_router(classrooms_router)
 app.include_router(sessions_router)
+app.include_router(device_sessions_router)
 app.include_router(academic_router)
 app.include_router(cameras_router)
 app.include_router(reviews_router)
@@ -340,26 +329,8 @@ async def register_student_multi(
     if get_student_by_roll_no(db, roll_no.strip()) is not None:
         return StudentRegistrationResponse(success=False, roll_no=roll_no.strip(), message="A student with this roll number already exists")
 
-    embeddings = []
     try:
-        for file in files:
-            image_bytes = await file.read()
-            error = _validate_upload(file, image_bytes)
-            if error:
-                return StudentRegistrationResponse(success=False, roll_no=roll_no.strip(), message=error)
-            image = cv2.imdecode(np.frombuffer(image_bytes, dtype=np.uint8), cv2.IMREAD_COLOR)
-            if image is None:
-                return StudentRegistrationResponse(success=False, roll_no=roll_no.strip(), message="Invalid image file")
-            image_ok, image_message = validate_enrollment_image(image)
-            if not image_ok:
-                return StudentRegistrationResponse(success=False, roll_no=roll_no.strip(), message=image_message)
-            faces = app.state.detector.detect(image)
-            valid, message = app.state.validator.validate(faces)
-            if not valid:
-                return StudentRegistrationResponse(success=False, roll_no=roll_no.strip(), message=message)
-            embeddings.append(app.state.encoder.encode(faces[0], image))
-
-        _validate_embedding_diversity(embeddings)
+        embeddings = await extract_enrollment_samples(files, app.state)
         student = create_student(db, *values)
         student.consent_recorded_at = now_local()
         for embedding in embeddings:
@@ -482,7 +453,7 @@ def get_student_attendance_history(student_id: int, db: Session = Depends(get_db
         AttendanceRecordResponse(
             id=record.id,
             session_id=record.session_id,
-            reviewed=bool(record.session_id and db.get(ClassSession, record.session_id).status == "reviewed"),
+            reviewed=bool(record.session_id and db.get(ClassSession, record.session_id).status in {"completed", "reviewed"}),
             student_id=student.id,
             roll_no=student.roll_no,
             name=student.name,
@@ -505,7 +476,7 @@ def get_attendance(
         AttendanceRecordResponse(
             id=attendance.id,
             session_id=attendance.session_id,
-            reviewed=bool(attendance.session_id and db.get(ClassSession, attendance.session_id).status == "reviewed"),
+            reviewed=bool(attendance.session_id and db.get(ClassSession, attendance.session_id).status in {"completed", "reviewed"}),
             student_id=student.id,
             roll_no=student.roll_no,
             name=student.name,

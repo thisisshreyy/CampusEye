@@ -34,7 +34,7 @@ def _visible_marks(user):
 @router.get("/device")
 def device_marks(db: Session = Depends(get_db), user: CurrentUser = Depends(require_staff)):
     records = db.scalars(
-        _visible_marks(user)
+        _visible_marks(user).where(Attendance.status == "absent")
         .order_by(Attendance.attendance_date.desc(), Attendance.id.desc())
         .limit(500)
     ).all()
@@ -72,13 +72,13 @@ def device_marks(db: Session = Depends(get_db), user: CurrentUser = Depends(requ
 
 
 class DeviceDecision(BaseModel):
-    status: str = Field(pattern="^(present|absent|excused)$")
-    reason: str = Field(min_length=5, max_length=500)
+    status: str = Field(pattern="^(present|excused)$")
+    reason: str = Field(default="", max_length=500)
 
     @field_validator("reason")
     @classmethod
     def validate_reason(cls, value):
-        if len(value.strip()) < 5:
+        if value.strip() and len(value.strip()) < 5:
             raise ValueError("Enter a meaningful reason for the review")
         return value.strip()
 
@@ -94,13 +94,19 @@ def review_device_mark(
     record = db.scalar(_visible_marks(user).where(Attendance.id == attendance_id).with_for_update())
     if record is None:
         raise HTTPException(404, "Attendance record not found or not assigned to you")
+    if record.status != "absent":
+        raise HTTPException(409, "Only absent students need teacher review")
+    reason = payload.reason.strip() or (
+        "Teacher verified the student was present despite missed camera recognition"
+        if payload.status == "present" else "Teacher confirmed an excused absence"
+    )
     db.add(
         AttendanceCorrection(
             attendance_id=record.id,
             actor=user.username,
             previous_status=record.status,
             status=payload.status,
-            reason=payload.reason,
+            reason=reason,
         )
     )
     record.status = payload.status

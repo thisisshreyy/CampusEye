@@ -19,6 +19,11 @@ class ClassSession(Base):
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="running")
     camera_url: Mapped[str] = mapped_column(String(4096), nullable=False)
 
+    # Browser lectures share the roster and correction lifecycle with CCTV.
+    source: Mapped[str] = mapped_column(String(20), default="cctv", server_default="cctv")
+    scheduled_end_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_frame_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
     section_id: Mapped[int | None] = mapped_column(ForeignKey("course_sections.id"), nullable=True)
 
     classroom = relationship("Classroom")

@@ -227,3 +227,8 @@ h1,h2,h3,p{margin-top:0}h1,h2,h3{color:var(--strong);letter-spacing:-.035em}h1{f
 .review-reason{display:block;max-width:720px;margin-top:18px}
 .review-help{font-size:12px;color:#aaa49c;margin:8px 0 14px}
 .secondary-button:disabled{opacity:.5}
+
+/* Public student signup reuses the full enrollment layout outside admin navigation. */
+.student-signup{max-width:1440px;margin:0 auto;padding:32px;box-sizing:border-box}
+.registration-fields{border:0;padding:0;margin:0;min-width:0}
+@media(max-width:760px){.student-signup{padding:20px 15px}.student-signup>.role-header{flex-wrap:wrap}}

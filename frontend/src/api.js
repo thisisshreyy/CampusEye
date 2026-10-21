@@ -87,6 +87,7 @@ export const api = {
     const suffix = query.toString() ? `?${query.toString()}` : "";
     return requestList(`/attendance${suffix}`);
   },
+  registerStudentAccount: (formData) => request("/auth/register/student", { method: "POST", body: formData, timeout: 120000 }),
   registerStudent: (formData) =>
     request("/students/register", {
       method: "POST",
@@ -118,6 +119,11 @@ export const api = {
     const response = await fetch(`${API_BASE}/sessions/${id}/frame`, { headers, cache: "no-store" });
     if (!response.ok) throw new Error(response.status === 503 ? "Waiting for the first camera frame…" : `Could not load camera frame (${response.status})`);
     return response.blob();
+  },
+  startDeviceLecture: (classroomId, sectionId, durationMinutes) => request("/sessions/device", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ classroom_id: Number(classroomId), section_id: Number(sectionId), duration_minutes: Number(durationMinutes) }) }),
+  uploadLectureFrame: (id, blob) => {
+    const data = new FormData(); data.append("file", blob, "lecture-frame.jpg");
+    return request(`/sessions/device/${id}/frame`, { method: "POST", body: data, timeout: 20000 });
   },
   startSession: (classroomId, cameraUrl, studentIds, sectionId, cameraId) => request("/sessions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ classroom_id: Number(classroomId), section_id: Number(sectionId), camera_id: cameraId ? Number(cameraId) : null, camera_url: cameraUrl || null }) }),
   stopSession: (id) => request(`/sessions/${id}/stop`, { method: "POST" }),

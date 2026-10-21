@@ -37,6 +37,15 @@ def main() -> None:
             connection.execute(text("ALTER TABLE students ADD COLUMN consent_recorded_at TIMESTAMP"))
 
     session_columns = {column["name"] for column in inspector.get_columns("class_sessions")}
+    with engine.begin() as connection:
+        for name, definition in {
+            "source": "VARCHAR(20) NOT NULL DEFAULT 'cctv'",
+            "scheduled_end_at": "TIMESTAMP",
+            "last_frame_at": "TIMESTAMP",
+        }.items():
+            if name not in session_columns:
+                connection.execute(text(f"ALTER TABLE class_sessions ADD COLUMN {name} {definition}"))
+
     if "section_id" not in session_columns:
         with engine.begin() as connection:
             connection.execute(text("ALTER TABLE class_sessions ADD COLUMN section_id INTEGER REFERENCES course_sections(id)"))

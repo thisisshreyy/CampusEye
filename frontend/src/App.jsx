@@ -311,10 +311,17 @@ function Dashboard({ students, attendance, loading, overview, departments, onNav
 function StatCard({ label, value, icon }) { return <div className="stat-card"><div className="stat-icon">{icon}</div><div><span>{label}</span><strong>{value}</strong></div></div>; }
 function AttendanceRow({ record }) { return <div className="attendance-row"><div className="avatar">{record.name?.charAt(0)?.toUpperCase() || "?"}</div><div className="row-main"><strong>{record.name}</strong><span>Roll {record.roll_no}</span></div><span className="present-badge">Present</span><time>{new Date(record.marked_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time></div>; }
 
-function RegisterPage({ onRegistered, onError }) {
+/** Share photo capture and upload controls between admin enrollment and signup. */
+function RegisterPage({ onRegistered, onError, account = null, onBusyChange }) {
   const [consent, setConsent] = useState(false);
   const [form, setForm] = useState({ rollNo: "", name: "", department: "", year: "" });
   const [files, setFiles] = useState([]);
+  const [previewUrls, setPreviewUrls] = useState([]);
+  useEffect(() => {
+    const urls = files.map((file) => URL.createObjectURL(file));
+    setPreviewUrls(urls);
+    return () => urls.forEach((url) => URL.revokeObjectURL(url));
+  }, [files]);
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraError, setCameraError] = useState("");
   const [registrationCameras, setRegistrationCameras] = useState([]);
@@ -460,6 +467,7 @@ function RegisterPage({ onRegistered, onError }) {
     event.preventDefault();
     if (files.length < 3 || files.length > captureGuide.length) return;
     setBusy(true);
+    onBusyChange?.(true);
     try {
       const data = new FormData();
       data.append("roll_no", form.rollNo);
@@ -468,16 +476,20 @@ function RegisterPage({ onRegistered, onError }) {
       data.append("year", form.year);
       data.append("consent", String(consent));
       files.forEach((file) => data.append("files", file));
-      const result = await api.registerMulti(data);
+      if (account) {
+        data.append("registration", JSON.stringify({ ...account, role: "student", roll_no: form.rollNo, name: form.name, department: form.department, year: form.year }));
+      }
+      const result = account ? await api.registerStudentAccount(data) : await api.registerMulti(data);
       if (!result.success) throw new Error(result.message);
       stopCamera();
-      onRegistered("Student " + result.name + " (" + result.roll_no + ") registered with " + files.length + " face samples.");
+      onRegistered(account ? result.message : "Student " + result.name + " (" + result.roll_no + ") registered with " + files.length + " face samples.");
       setForm({ rollNo: "", name: "", department: "", year: "" });
       setFiles([]);
     } catch (error) {
       onError(error.message);
     } finally {
       setBusy(false);
+      onBusyChange?.(false);
     }
   };
 
@@ -488,9 +500,9 @@ function RegisterPage({ onRegistered, onError }) {
   return <section className="form-layout">
     <div className="panel form-panel">
       <div className="panel-heading">
-        <div><span className="eyebrow">STUDENT MANAGEMENT</span><h3>Register a student</h3></div>
+        <div><span className="eyebrow">STUDENT MANAGEMENT</span><h3>{account ? "Your profile & face enrollment" : "Register a student"}</h3></div>
       </div>
-      <form onSubmit={submit}>
+      <form onSubmit={submit}><fieldset className="registration-fields" disabled={busy}>
         <div className="field-grid">
           <Field label="Roll number" value={form.rollNo} onChange={(v) => setForm({ ...form, rollNo: v })} placeholder="e.g. 23AETN1121074" required />
           <Field label="Full name" value={form.name} onChange={(v) => setForm({ ...form, name: v })} placeholder="Student name" required />
@@ -605,7 +617,7 @@ function RegisterPage({ onRegistered, onError }) {
 
         {files.length > 0 && <div className="sample-strip">
           {files.map((file, index) => <div className="sample-card" key={file.name + "-" + index}>
-            <img src={URL.createObjectURL(file)} alt={"Enrollment sample " + (index + 1)} />
+            <img src={previewUrls[index]} alt={"Enrollment sample " + (index + 1)} />
             <span>{index + 1}</span>
             <button type="button" onClick={() => removePhoto(index)} aria-label={"Remove sample " + (index + 1)}>×</button>
           </div>)}
@@ -616,11 +628,11 @@ function RegisterPage({ onRegistered, onError }) {
           <small>Keep the face sharp, well lit, and fully visible. Use modest angles rather than full profiles.</small>
         </div>
 
-        <label><input type="checkbox" checked={consent} onChange={(event) => setConsent(event.target.checked)} required /> Informed biometric consent is documented, including purpose, retention, withdrawal and a non-biometric attendance alternative.</label>
+        <label><input type="checkbox" checked={consent} onChange={(event) => setConsent(event.target.checked)} required /> {account ? "I consent to biometric enrollment for attendance and understand its purpose, retention, withdrawal and non-biometric attendance alternative." : "Informed biometric consent is documented, including purpose, retention, withdrawal and a non-biometric attendance alternative."}</label>
         <button className="primary-button register-submit" disabled={busy || files.length < 3 || !consent}>
-          {busy ? "Registering…" : files.length < 3 ? "Register Student · " + files.length + "/3 samples" : recommendedComplete ? "Register Student →" : "Register with " + files.length + " Samples →"}
+          {busy ? "Validating photos and saving…" : account ? "Create account with face enrollment →" : files.length < 3 ? "Register Student · " + files.length + "/3 samples" : recommendedComplete ? "Register Student →" : "Register with " + files.length + " Samples →"}
         </button>
-      </form>
+      </fieldset></form>
     </div>
     <div className="panel tips-panel">
       <span className="eyebrow">ENROLLMENT</span>
@@ -638,351 +650,224 @@ function RegisterPage({ onRegistered, onError }) {
 }
 function Field({ label, value, onChange, placeholder, required, disabled, type = "text", children }) { return <label className="field"><span>{label}</span>{children ? <select value={value} onChange={(e) => onChange(e.target.value)} required={required} disabled={disabled}>{children}</select> : <input type={type} value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} required={required} disabled={disabled} />}</label>; }
 
-function AttendancePage({ onResult, classrooms, students, onSetupCourses, onReview, allowDeviceCamera = true }) {
+/** Run a rostered lecture from a browser camera or a registered CCTV stream. */
+function AttendancePage({ onResult, classrooms, onSetupCourses, onReview }) {
   const [classroomId, setClassroomId] = useState("");
-  const [expectedStudentIds, setExpectedStudentIds] = useState([]);
+  const [sectionId, setSectionId] = useState("");
   const [sections, setSections] = useState([]);
   const [cameras, setCameras] = useState([]);
-  const [sectionId, setSectionId] = useState("");
   const [cameraId, setCameraId] = useState("");
-  useEffect(() => {
-    Promise.all([api.sections(), api.cameras()]).then(([s, c]) => { setSections(s); setCameras(c); }).catch((err) => setError(err.message));
-  }, []);
+  const [mode, setMode] = useState("device");
+  const [duration, setDuration] = useState(60);
   const [session, setSession] = useState(null);
-  const [deviceCamera, setDeviceCamera] = useState(false);
-  const [deviceModeOpen, setDeviceModeOpen] = useState(false);
-  const [cctvFrameUrl, setCctvFrameUrl] = useState("");
-  const [deviceBusy, setDeviceBusy] = useState(false);
-  const [deviceResults, setDeviceResults] = useState([]);
-  const [videoDevices, setVideoDevices] = useState([]);
-  const [selectedDeviceId, setSelectedDeviceId] = useState("");
-  const [attendanceCameraChooserOpen, setAttendanceCameraChooserOpen] = useState(false);
+  const [records, setRecords] = useState([]);
+  const [cameraActive, setCameraActive] = useState(false);
+  const [devices, setDevices] = useState([]);
+  const [deviceId, setDeviceId] = useState("");
+  const [remaining, setRemaining] = useState(null);
+  const [cctvFrame, setCctvFrame] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const videoRef = useRef(null);
   const streamRef = useRef(null);
-  const scanTimerRef = useRef(null);
-  const selectedRoom = classrooms.find((r) => String(r.id) === String(classroomId));
+  const endingRef = useRef(false);
+  const deadlineRef = useRef(null);
+  const running = session?.status === "running";
+  const room = classrooms.find((item) => String(item.id) === String(classroomId));
   const roomSections = sections.filter((item) => String(item.classroom_id) === String(classroomId));
+  const section = roomSections.find((item) => String(item.id) === String(sectionId));
   const roomCameras = cameras.filter((item) => item.enabled && String(item.classroom_id) === String(classroomId));
+  const present = records.filter((item) => ["present", "late"].includes(item.status));
 
+  const closeCamera = () => {
+    streamRef.current?.getTracks().forEach((track) => track.stop());
+    streamRef.current = null;
+    if (videoRef.current) videoRef.current.srcObject = null;
+    setCameraActive(false);
+  };
+  useEffect(() => () => closeCamera(), []);
   useEffect(() => {
-    // A single-room demo should be usable without setting up a CCTV course first.
+    let active = true;
+    Promise.all([api.sections(), api.cameras(), api.sessions()]).then(([saved, registered, lectures]) => {
+      if (!active) return;
+      setSections(saved); setCameras(registered);
+      const current = lectures.find((item) => item.status === "running");
+      if (current) {
+        setSession(current); setClassroomId(String(current.classroom_id)); setSectionId(String(current.section_id)); setMode(current.source === "device" ? "device" : "cctv");
+      }
+    }).catch((err) => { if (active) setError(err.message); });
+    return () => { active = false; };
+  }, []);
+  useEffect(() => {
     if (!classroomId && classrooms.length === 1) setClassroomId(String(classrooms[0].id));
   }, [classrooms, classroomId]);
-
-  useEffect(() => () => stopDeviceCamera(), []);
-
-  const refreshVideoDevices = async () => {
-    if (!navigator.mediaDevices?.enumerateDevices) {
-      setError("Camera device discovery is not supported in this browser.");
-      return;
-    }
-    try {
-      // Request permission first so browsers reveal device labels (including Phone Link).
-      let permissionStream;
-      try {
-        permissionStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
-      } catch {
-        // enumerateDevices can still return devices even if permission has not been granted.
-      }
-      const devices = (await navigator.mediaDevices.enumerateDevices()).filter((device) => device.kind === "videoinput");
-      setVideoDevices(devices);
-      // Attendance should prefer Phone Link when available. Student registration
-      // independently keeps its local-webcam-first default.
-      const phoneCamera = devices.find((device) => /phone link|phone link camera|phone|mobile|connected camera/i.test(device.label));
-      const preferred = phoneCamera || devices[0];
-      setSelectedDeviceId((current) => current && devices.some((device) => device.deviceId === current)
-        ? current
-        : preferred?.deviceId || "");
-      permissionStream?.getTracks().forEach((track) => track.stop());
-      if (!devices.length) setError("No camera devices found. Check that Phone Link's connected camera is enabled in Windows, then refresh cameras.");
-      else setError("");
-    } catch (err) {
-      setError(err.message || "Could not list available cameras.");
+  const chooseSection = (value) => {
+    setSectionId(value);
+    if (!running) { setSession(null); setRecords([]); }
+    const saved = sections.find((item) => String(item.id) === String(value));
+    if (saved) {
+      const minutes = (time) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3, 5));
+      setDuration(Math.max(1, Math.min(480, minutes(saved.end_time) - minutes(saved.start_time))));
     }
   };
+  useEffect(() => {
+    const matching = sections.filter((item) => String(item.classroom_id) === String(classroomId));
+    if (!sectionId && matching.length === 1) chooseSection(String(matching[0].id));
+  }, [classroomId, sections, sectionId]);
 
   useEffect(() => {
-    let timer;
-    if (session?.status === "running") {
-      timer = setInterval(async () => {
-        try { const all = await api.sessions(); const current = all.find((item) => item.id === session.id); if (current) setSession(current); } catch {}
-      }, 3000);
-    }
+    if (session?.source !== "device" || session?.status !== "running") { setRemaining(null); return; }
+    deadlineRef.current = Date.now() + (session.remaining_seconds ?? 0) * 1000;
+    const tick = () => setRemaining(Math.max(0, Math.ceil((deadlineRef.current - Date.now()) / 1000)));
+    tick(); const timer = setInterval(tick, 1000);
     return () => clearInterval(timer);
+  }, [session?.id, session?.status, session?.remaining_seconds]);
+
+  useEffect(() => {
+    if (!session?.id) return;
+    let active = true;
+    let pending = false;
+    const load = async () => {
+      if (pending) return;
+      pending = true;
+      try {
+        const [all, attendance] = await Promise.all([api.sessions(), api.sessionAttendance(session.id)]);
+        if (!active) return;
+        const current = all.find((item) => item.id === session.id);
+        if (current) {
+          if (session.status === "running" && current.status !== "running") {
+            const finalized = await api.sessionAttendance(session.id);
+            if (!active) return;
+            setRecords(finalized.records); closeCamera();
+          } else setRecords(attendance.records);
+          setSession(current);
+        }
+      } catch (err) { if (active) setError(err.message); }
+      finally { pending = false; }
+    };
+    load();
+    const timer = session.status === "running" ? setInterval(load, 3000) : null;
+    return () => { active = false; if (timer) clearInterval(timer); };
   }, [session?.id, session?.status]);
 
   useEffect(() => {
-    if (!session?.id || !session.worker_running) {
-      setCctvFrameUrl("");
-      return undefined;
-    }
-    let active = true;
-    let inFlight = false;
-    let currentUrl = null;
-    const loadFrame = async () => {
-      if (inFlight) return;
-      inFlight = true;
+    if (session?.source !== "cctv" || !session?.worker_running) { setCctvFrame(""); return; }
+    let active = true; let pending = false; let url;
+    const load = async () => {
+      if (pending) return;
+      pending = true;
       try {
-        const blob = await api.sessionFrame(session.id);
+        const frame = await api.sessionFrame(session.id);
         if (!active) return;
-        const nextUrl = URL.createObjectURL(blob);
-        setCctvFrameUrl(nextUrl);
-        if (currentUrl) URL.revokeObjectURL(currentUrl);
-        currentUrl = nextUrl;
-      } catch {
-        // The worker may need a moment to connect and produce its first frame.
-      } finally {
-        inFlight = false;
-      }
+        const next = URL.createObjectURL(frame); setCctvFrame(next);
+        if (url) URL.revokeObjectURL(url); url = next;
+      } catch { /* A newly started CCTV stream may not have a preview yet. */ }
+      finally { pending = false; }
     };
-    loadFrame();
-    const timer = setInterval(loadFrame, 700);
-    return () => {
-      active = false;
-      clearInterval(timer);
-      if (currentUrl) URL.revokeObjectURL(currentUrl);
-    };
-  }, [session?.id, session?.worker_running]);
+    load(); const timer = setInterval(load, 700);
+    return () => { active = false; clearInterval(timer); if (url) URL.revokeObjectURL(url); };
+  }, [session?.id, session?.source, session?.worker_running]);
 
-  const start = async () => {
-    if (!classroomId || !cameraId || !sectionId || !expectedStudentIds.length) {
-      setError("Choose a saved course section and a registered camera.");
-      return;
-    }
-    setBusy(true); setError("");
-    try { setSession(await api.startSession(classroomId, "", expectedStudentIds, sectionId, cameraId)); onResult({ ok: true, message: "CCTV attendance session started." }); }
-    catch (err) { setError(err.message); onResult({ ok: false, message: err.message }); }
-    finally { setBusy(false); }
-  };
-
-  const stop = async () => {
-    if (!session) return;
-    setBusy(true); setError("");
-    try { const ended = await api.stopSession(session.id); setSession(ended); onResult({ ok: ended.status === "stopped", message: ended.status === "stopped" ? "Camera stopped. Review each student before approving attendance." : `CCTV session is ${ended.status}; absences were not finalized.` }); }
-    catch (err) { setError(err.message); }
-    finally { setBusy(false); }
-  };
-
-  const scanDeviceFrame = async () => {
-    const video = videoRef.current;
-    if (deviceBusy) return;
-    if (!classroomId) {
-      setError("Select a classroom before scanning attendance.");
-      return;
-    }
-    if (!video || video.readyState < 2 || !video.videoWidth) {
-      setError("Camera is still starting or has no video frame yet. Wait for the preview, then tap Scan Now again.");
-      return;
-    }
-    setError("");
-    setDeviceBusy(true);
-    try {
-      const canvas = document.createElement("canvas");
-      canvas.width = video.videoWidth;
-      canvas.height = video.videoHeight;
-      canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
-      const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.88));
-      if (!blob) return;
-      const result = await api.recognize(blob, classroomId || undefined);
-      if (result.results?.length) {
-        setDeviceResults((current) => {
-          const merged = [...current];
-          for (const item of result.results) {
-            if (item.student_id && !merged.some((existing) => existing.student_id === item.student_id)) merged.push(item);
-            else if (!item.student_id && merged.length === 0) merged.push(item);
-          }
-          return merged.slice(-12);
-        });
-      }
-      if (result.success) onResult({ ok: true, message: result.results?.some((item) => item.attendance_marked) ? "Attendance updated from device camera." : "Camera scan completed." });
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setDeviceBusy(false);
-    }
-  };
-
-  const startDeviceCamera = async (requestedDeviceId = selectedDeviceId) => {
-    setError("");
-    if (!navigator.mediaDevices?.getUserMedia) {
-      setError("Camera access is not available in this browser.");
-      return false;
-    }
-    let stream;
-    try {
-      stopDeviceCamera();
-      if (requestedDeviceId) {
-        try {
-          stream = await navigator.mediaDevices.getUserMedia({
-            video: { deviceId: { exact: requestedDeviceId }, width: { ideal: 1280 }, height: { ideal: 720 } },
-            audio: false,
-          });
-        } catch (selectionError) {
-          throw new Error("Could not open the selected camera. Refresh the camera list and select it again. " + selectionError.message);
+  useEffect(() => {
+    if (!cameraActive || session?.source !== "device" || session?.status !== "running") return;
+    let cancelled = false; let timer;
+    // Schedule the next capture only after the previous upload finishes. Slow
+    // inference cannot build a queue of overlapping or out-of-date frames.
+    const scan = async () => {
+      try {
+        if (endingRef.current || Date.now() >= deadlineRef.current) return;
+        const video = videoRef.current;
+        if (!video || video.readyState < 2 || !video.videoWidth) return;
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.min(video.videoWidth, 1280);
+        canvas.height = Math.round(video.videoHeight * canvas.width / video.videoWidth);
+        canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
+        const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.82));
+        if (cancelled || !blob) return;
+        const result = await api.uploadLectureFrame(session.id, blob);
+        if (cancelled) return;
+        setError("");
+        if (result.status !== "running") {
+          setSession((current) => ({ ...current, status: result.status })); closeCamera();
         }
-      } else {
-        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user", width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+      } catch (err) {
+        if (!cancelled && Date.now() < deadlineRef.current && !endingRef.current) setError("Camera upload interrupted: " + err.message);
+      } finally {
+        if (!cancelled) timer = setTimeout(scan, 1000);
       }
-      streamRef.current = stream;
-      const video = videoRef.current;
-      if (!video) throw new Error("The camera preview is not ready. Close the chooser and try again.");
-      video.srcObject = stream;
-      await video.play();
-      // Phone Link cameras can take longer than a local webcam to deliver their first frame.
-      if (video.readyState < 2) {
-        await new Promise((resolve, reject) => {
-          const timeout = window.setTimeout(() => reject(new Error("The selected camera opened but did not deliver a video frame. Keep Phone Link connected, then try again.")), 10000);
-          const finish = () => { window.clearTimeout(timeout); video.removeEventListener("loadeddata", finish); resolve(); };
+    };
+    scan();
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [cameraActive, session?.id, session?.source, session?.status]);
+
+  const refreshDevices = async () => {
+    setError(""); let permission;
+    try {
+      permission = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+      const found = (await navigator.mediaDevices.enumerateDevices()).filter((item) => item.kind === "videoinput");
+      setDevices(found);
+      if (!found.some((item) => item.deviceId === deviceId)) setDeviceId(found.find((item) => !/phone link|mobile|connected camera/i.test(item.label))?.deviceId || found[0]?.deviceId || "");
+    } catch (err) { setError(err.message || "Camera access is unavailable. Use localhost or HTTPS and allow camera permission."); }
+    finally { permission?.getTracks().forEach((track) => track.stop()); }
+  };
+  const startLecture = async () => {
+    if (!section || !section.student_ids.length) { setError("Choose a course with enrolled students first."); return; }
+    if (mode === "device" && (!Number.isInteger(Number(duration)) || Number(duration) < 1 || Number(duration) > 480)) { setError("Set a lecture duration between 1 and 480 minutes."); return; }
+    setBusy(true); setError(""); endingRef.current = false;
+    try {
+      if (mode === "device") {
+        if (!navigator.mediaDevices?.getUserMedia) throw new Error("Camera access requires localhost or HTTPS and a supported browser.");
+        const stream = await navigator.mediaDevices.getUserMedia({ video: deviceId ? { deviceId: { exact: deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } } : { facingMode: "user", width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+        streamRef.current = stream;
+        stream.getVideoTracks()[0].addEventListener("ended", () => { closeCamera(); setError("The camera disconnected. Resume promptly to preserve capture continuity."); }, { once: true });
+        videoRef.current.srcObject = stream; await videoRef.current.play();
+        if (videoRef.current.readyState < 2) await new Promise((resolve, reject) => {
+          const video = videoRef.current;
+          const finish = () => { clearTimeout(timeout); video.removeEventListener("loadeddata", finish); resolve(); };
+          const timeout = setTimeout(() => { video.removeEventListener("loadeddata", finish); reject(new Error("The camera did not deliver a frame. Check the selected device and try again.")); }, 10000);
           video.addEventListener("loadeddata", finish, { once: true });
           if (video.readyState >= 2) finish();
         });
+        const lecture = running && session.source === "device" ? session : await api.startDeviceLecture(classroomId, sectionId, duration);
+        setSession(lecture); setCameraActive(true); setRecords([]);
+        onResult({ ok: true, message: "Lecture camera started. Students are detected automatically until the timer ends." });
+      } else {
+        if (!cameraId) throw new Error("Select a registered CCTV camera.");
+        setSession(await api.startSession(classroomId, "", section.student_ids, sectionId, cameraId)); setRecords([]);
+        onResult({ ok: true, message: "CCTV lecture started with automatic attendance." });
       }
-      setDeviceCamera(true);
-      setSelectedDeviceId(requestedDeviceId || "");
-      return true;
-    } catch (err) {
-      if (stream) stream.getTracks().forEach((track) => track.stop());
-      if (streamRef.current === stream) streamRef.current = null;
-      setDeviceCamera(false);
-      setError(err.name === "NotAllowedError" ? "Camera permission was denied. Allow camera access and try again." : err.message || "Could not access the device camera.");
-      return false;
-    }
+    } catch (err) { closeCamera(); setError(err.message); }
+    finally { setBusy(false); }
   };
-
-  const stopDeviceCamera = () => {
-    if (scanTimerRef.current) {
-      clearInterval(scanTimerRef.current);
-      scanTimerRef.current = null;
-    }
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((track) => track.stop());
-      streamRef.current = null;
-    }
-    if (videoRef.current) videoRef.current.srcObject = null;
-    setDeviceCamera(false);
-    setDeviceBusy(false);
+  const endLecture = async () => {
+    if (!session || endingRef.current) return;
+    endingRef.current = true; setBusy(true); setError("");
+    try {
+      const ended = await api.stopSession(session.id); setSession(ended); closeCamera();
+      const attendance = await api.sessionAttendance(session.id); setRecords(attendance.records);
+      onResult({ ok: ended.status === "completed", message: ended.status === "completed" ? "Lecture completed. Attendance is finalized; review only missed students." : "Capture was incomplete. Recognized students are preserved; automatic absences were not assigned." });
+    } catch (err) { setError(err.message); }
+    finally { endingRef.current = false; setBusy(false); }
   };
-
-  return <section className="attendance-layout">
-    <div className="camera-panel panel">
-      <div className="camera-header">
-        <div><span className="eyebrow">ATTENDANCE SESSION</span><h3>Attendance station</h3></div>
-        <span className={"live-indicator " + ((session?.worker_running || deviceCamera) ? "on" : "")}><i />{session?.worker_running || deviceCamera ? "Camera session live" : "Camera session idle"}</span>
-      </div>
-
-      <Field label="Classroom" value={classroomId} disabled={busy || session?.status === "running" || deviceCamera || deviceBusy}
-        onChange={(id) => {
-          setClassroomId(id);
-          // Course rosters and registered cameras belong to the selected room.
-          setSectionId(""); setCameraId(""); setExpectedStudentIds([]); setDeviceResults([]); setError("");
-        }} required>
-        <option value="">{classrooms.length ? "Select classroom" : "Create a classroom first"}</option>
-        {classrooms.map((room) => <option key={room.id} value={room.id}>Room {room.room_number} · {room.lecture}</option>)}
-      </Field>
-
-      <div className="attendance-mode-tabs">
-        <button type="button" className={!deviceModeOpen ? "active" : ""} onClick={() => { stopDeviceCamera(); setDeviceModeOpen(false); setError(""); }}>CCTV Camera (Primary)</button>
-        {allowDeviceCamera && <button type="button" className={deviceModeOpen ? "active" : ""} onClick={async () => { setDeviceModeOpen(true); await refreshVideoDevices(); setAttendanceCameraChooserOpen(true); }}>Device Camera (Demo)</button>}
-      </div>
-
-      {attendanceCameraChooserOpen && deviceModeOpen && <div className="modal-backdrop camera-chooser-backdrop" role="presentation">
-        <section className="modal camera-chooser" role="dialog" aria-modal="true" aria-labelledby="attendance-camera-title">
-          <button type="button" className="modal-close" aria-label="Close camera chooser" onClick={() => setAttendanceCameraChooserOpen(false)}>×</button>
-          <span className="eyebrow">ATTENDANCE CAMERA</span>
-          <h3 id="attendance-camera-title">Which camera do you want to use?</h3>
-          <p>Select the camera you want to scan with. If Phone Link is enabled, it should appear here by its Windows/browser device name.</p>
-          <label className="field">
-            <span>Available cameras</span>
-            <select value={selectedDeviceId} onChange={(event) => setSelectedDeviceId(event.target.value)}>
-              {videoDevices.map((device, index) => <option key={device.deviceId || index} value={device.deviceId}>{device.label || "Camera " + (index + 1)}</option>)}
-            </select>
-          </label>
-          {error && <div className="inline-error">{error}</div>}
-          {!videoDevices.length && <p className="camera-chooser-note">No cameras detected. Check Windows camera settings and refresh the list.</p>}
-          <div className="camera-chooser-actions">
-            <button type="button" className="secondary-button" onClick={refreshVideoDevices}>↻ Refresh list</button>
-            <button type="button" className="secondary-button" onClick={() => setAttendanceCameraChooserOpen(false)}>Cancel</button>
-            <button type="button" className="primary-button" disabled={!selectedDeviceId || !classroomId} onClick={async () => { const started = await startDeviceCamera(selectedDeviceId); if (started) setAttendanceCameraChooserOpen(false); }}>Use this camera</button>
-          </div>
-        </section>
-      </div>}
-
-      {deviceModeOpen ? <div className="device-attendance">
-        <div className="field-grid">
-          <label className="field">
-            <span>Camera source</span>
-            <select value={selectedDeviceId} onChange={(event) => {
-              const nextId = event.target.value;
-              setSelectedDeviceId(nextId);
-              if (deviceCamera) startDeviceCamera(nextId);
-            }}>
-              {videoDevices.length === 0 && <option value="">No cameras detected</option>}
-              {videoDevices.map((device, index) => <option key={device.deviceId || index} value={device.deviceId}>{device.label || "Camera " + (index + 1)}</option>)}
-            </select>
-          </label>
-          <div className="field">
-            <span>Camera controls</span>
-            <button type="button" className="secondary-button" onClick={refreshVideoDevices}>↻ Refresh cameras</button>
-          </div>
-        </div>
-        {!deviceCamera && <div className="camera-actions"><button type="button" className="primary-button" onClick={() => startDeviceCamera(selectedDeviceId)} disabled={!videoDevices.length || !classroomId}>Start selected camera</button></div>}
-        <div className="device-camera-frame">
-          <video ref={videoRef} autoPlay playsInline muted />
-          <span className="camera-corner top-left" /><span className="camera-corner top-right" />
-          <span className="camera-corner bottom-left" /><span className="camera-corner bottom-right" />
-          <div className="device-camera-overlay"><span>LIVE</span><small>Ready for manual scan</small></div>
-        </div>
-        <div className="device-camera-info">
-          <div><strong>{selectedRoom ? "Room " + selectedRoom.room_number : "No classroom selected"}</strong><span>{selectedRoom ? selectedRoom.lecture : "Select a classroom to associate attendance with a room."}</span></div>
-          <span className="camera-count">{deviceResults.length} recognized</span>
-        </div>
-        <div className="camera-actions">
-          <button type="button" className="secondary-button" onClick={stopDeviceCamera}>Stop Camera</button>
-          <button type="button" className="primary-button" onClick={scanDeviceFrame} disabled={deviceBusy || !classroomId || !deviceCamera}>{deviceBusy ? "Scanning…" : "Scan Now"}</button>
-        </div>
-        {deviceResults.length > 0 && <div className="device-results">
-          <span className="eyebrow">RECENT RECOGNITION</span>
-          {deviceResults.map((item, index) => <div className="device-result" key={(item.student_id || "unknown") + "-" + index}>
-            <span className={"result-dot " + (item.recognized ? "recognized" : "unknown")} />
-            <div><strong>{item.recognized ? item.name || item.roll_no : "Unknown face"}</strong><small>{item.recognized ? (item.roll_no || "") : "No attendance recorded"}</small></div>
-            <em>{item.attendance_marked ? "Marked" : item.recognized ? "Already marked" : "Rejected"}</em>
-          </div>)}
-        </div>}
-      </div> : <>
-        <div className="field-grid">
-          <Field label="Course section" value={sectionId} disabled={!classroomId || !roomSections.length || busy || session?.status === "running"}
-            onChange={(id) => { setSectionId(id); const section = roomSections.find((item) => String(item.id) === id); setExpectedStudentIds(section?.student_ids || []); }} required>
-            <option value="">{roomSections.length ? "Select a saved course section" : "No course section configured for this classroom"}</option>
-            {roomSections.map((item) => <option key={item.id} value={item.id}>{item.course} · {item.section} · {item.start_time}–{item.end_time}</option>)}
-          </Field>
-          <Field label="Registered CCTV camera" value={cameraId} onChange={setCameraId} disabled={!classroomId || !roomCameras.length || busy || session?.status === "running"} required>
-            <option value="">{roomCameras.length ? "Select camera" : "No RTSP camera registered for this classroom"}</option>
-            {roomCameras.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-          </Field>
-          <p>{expectedStudentIds.length} enrolled students. CCTV attendance requires a saved course roster and an RTSP camera, followed by teacher review.</p>
-        </div>
-        {classroomId && (!roomSections.length || !roomCameras.length) && <div className="notice">
-          <div><strong>CCTV setup is incomplete for this classroom.</strong>
-            <p>{!roomSections.length && "Save a course section and select its enrolled students. "}{!roomCameras.length && "Register the classroom's RTSP camera. "}
-              {allowDeviceCamera && "For a laptop webcam or Phone Link, use Device Camera (Demo); course and RTSP setup are not required."}</p>
-            {onSetupCourses ? <button type="button" className="secondary-button" onClick={onSetupCourses}>Open Courses &amp; Cameras</button> : <p>Ask an administrator to configure this classroom's course and camera.</p>}
-          </div>
-        </div>}
-        <div className="camera-frame">{cctvFrameUrl ? <img className="cctv-live-frame" src={cctvFrameUrl} alt="Live CCTV camera preview" /> : <div className="camera-placeholder"><div className="camera-icon">{session?.worker_running ? "●" : "◉"}</div><strong>{selectedRoom ? "Room " + selectedRoom.room_number + " · " + selectedRoom.lecture : "No classroom selected"}</strong><span>{session?.worker_running ? "Connecting to camera preview…" : "Start a CCTV session to view the live camera."}</span></div>}</div>
-        {error && <div className="inline-error">{error}</div>}
-        <div className="camera-actions">{!session || session.status !== "running" ? <button className="primary-button" onClick={start} disabled={busy || !classroomId || !cameraId || !sectionId || !expectedStudentIds.length}>{busy ? "Connecting…" : "Start CCTV Attendance"}</button> : <button className="secondary-button" onClick={stop} disabled={busy}>{busy ? "Stopping…" : "Stop Session"}</button>}</div>
-        {session && <div className={"recognition-result " + (session.worker_running ? "success" : "failure")}><div className="result-icon">{session.worker_running ? "✓" : "!"}</div><div><span>{session.worker_running ? "SESSION ACTIVE" : session.status === "failed" ? "CAMERA FAILED" : session.status === "incomplete" ? "SESSION INCOMPLETE" : "SESSION STOPPED"}</span><strong>Session #{session.id}</strong><small>{new Date(session.started_at).toLocaleString()} · status: {session.status}</small></div></div>}
-      </>}
-      <button type="button" className="secondary-button" onClick={onReview}>Open Teacher Review</button>
-      {error && (deviceCamera || deviceModeOpen) && <div className="inline-error">{error}</div>}
-    </div>
-    <div className="panel station-info">
-      <span className="eyebrow">SELECTED CLASSROOM</span><h3>{selectedRoom ? "Room " + selectedRoom.room_number : "No classroom selected"}</h3>
-      {selectedRoom ? <><p><strong>{selectedRoom.lecture}</strong> · {selectedRoom.start_time}–{selectedRoom.end_time}</p><div className="quick-item"><b>{selectedRoom.present_today}</b><span>students present today</span></div>{selectedRoom.present_students.slice(0, 8).map((s) => <div className="quick-item" key={s.student_id}><b>✓</b><span><strong>{s.name}</strong> · {s.roll_no}</span></div>)}</> : <p>{classrooms.length ? "Select a classroom above before marking attendance." : "Create a classroom, then select it before marking attendance."}</p>}
-    </div>
-  </section>;
+  const switchMode = (value) => { closeCamera(); setMode(value); setError(""); };
+  return <section className="attendance-layout"><div className="camera-panel panel">
+    <div className="camera-header"><div><span className="eyebrow">LECTURE ATTENDANCE</span><h3>Automatic attendance station</h3></div><span className={"live-indicator " + (cameraActive || session?.worker_running ? "on" : "")}><i />{running ? "Lecture running" : "Lecture idle"}</span></div>
+    <Field label="Classroom" value={classroomId} disabled={busy || running} onChange={(value) => { setClassroomId(value); setSectionId(""); setCameraId(""); setRecords([]); setSession(null); }} required><option value="">Choose classroom</option>{classrooms.map((item) => <option key={item.id} value={item.id}>Room {item.room_number}</option>)}</Field>
+    <Field label="Course section" value={sectionId} disabled={busy || running} onChange={chooseSection} required><option value="">Choose course</option>{roomSections.map((item) => <option key={item.id} value={item.id}>{item.course} · {item.section} · {item.start_time}–{item.end_time}</option>)}</Field>
+    <p>{section?.student_ids.length || 0} enrolled students. Only this saved roster can receive attendance.</p>
+    {!roomSections.length && <p>Set up a course and enroll students before starting a lecture. {onSetupCourses && <button type="button" className="secondary-button" onClick={onSetupCourses}>Open Courses &amp; Cameras</button>}</p>}
+    <div className="attendance-mode-tabs"><button type="button" disabled={busy || running} className={mode === "device" ? "active" : ""} onClick={() => switchMode("device")}>Integrated / device camera</button><button type="button" disabled={busy || running} className={mode === "cctv" ? "active" : ""} onClick={() => switchMode("cctv")}>CCTV camera</button></div>
+    {mode === "device" ? <>
+      <div className="field-grid"><Field label="Camera source" value={deviceId} disabled={busy || running} onChange={setDeviceId}><option value="">Default device camera</option>{devices.map((item, index) => <option key={item.deviceId || index} value={item.deviceId}>{item.label || `Camera ${index + 1}`}</option>)}</Field><Field label="Lecture duration (minutes)" type="number" value={duration} disabled={busy || running} onChange={setDuration} required /></div>
+      <button type="button" className="secondary-button" disabled={busy || running} onClick={refreshDevices}>Refresh camera list</button>
+      <p>Press Start lecture once. Keep this page open; the camera scans automatically and the server ends the lecture when the timer expires.</p>
+      <div className="device-camera-frame"><video ref={videoRef} autoPlay playsInline muted /><div className="device-camera-overlay"><span>{cameraActive ? "LIVE" : "CAMERA OFF"}</span><small>{cameraActive ? "Automatic detection active" : "Start or resume the lecture to open the camera"}</small></div></div>
+      {running && <p role="status">{remaining === null ? "Checking lecture timer…" : `${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, "0")} remaining`} · {present.length} students present</p>}
+    </> : <><Field label="Registered CCTV camera" value={cameraId} disabled={busy || running} onChange={setCameraId}><option value="">Choose camera</option>{roomCameras.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</Field><div className="camera-frame">{cctvFrame ? <img className="cctv-live-frame" src={cctvFrame} alt="Live CCTV preview" /> : <div className="camera-placeholder">Start a registered CCTV camera to preview the lecture.</div>}</div></>}
+    {error && <p role="alert" className="inline-error">{error}</p>}
+    <div className="camera-actions">{(!running || (mode === "device" && !cameraActive)) && <button type="button" className="primary-button" disabled={busy || !section || !section.student_ids.length} onClick={startLecture}>{busy ? "Starting…" : running ? "Resume lecture camera" : "Start lecture"}</button>}{running && <button type="button" className="secondary-button" disabled={busy} onClick={endLecture}>{busy ? "Ending…" : "End lecture early"}</button>}<button type="button" className="secondary-button" disabled={busy || (running && session?.source === "device")} onClick={onReview}>Review absences</button></div>
+    {session && !running && <p role="status">Lecture #{session.id}: {session.status}. {session.status === "completed" ? "Attendance is finalized automatically." : "Incomplete captures do not assign automatic absences."}</p>}
+  </div><aside className="panel station-info"><span className="eyebrow">CURRENT LECTURE</span><h3>{room ? `Room ${room.room_number}` : "Choose a classroom"}</h3><p>{section ? `${section.course} · ${section.section}` : "Choose a saved course section"}</p><div className="quick-item"><b>{present.length}</b><span>students present in this lecture</span></div>{present.map((item) => <div className="quick-item" key={item.student_id}><b>✓</b><span><strong>{item.name}</strong> · {item.roll_no}</span></div>)}{session?.status === "completed" && <p>{records.filter((item) => item.status === "absent").length} absent · {records.filter((item) => item.status === "excused").length} excused</p>}</aside></section>;
 }
 function StudentsPage({ students, attendance, onChanged }) {
   const [selected, setSelected] = useState(null);
@@ -1028,7 +913,7 @@ function ReportsPage({ attendance, students, loading }) {
   const filtered = attendance.filter((record) => (!date || record.attendance_date === date) && (!rollNo || record.roll_no.toLowerCase().includes(rollNo.trim().toLowerCase())));
   const presentStudents = new Set(filtered.filter((record) => record.status === "present").map((record) => record.student_id)); const graded = filtered.filter((record) => record.reviewed && ["present", "late", "absent"].includes(record.status)); const rate = graded.length ? Math.round(100 * graded.filter((record) => ["present", "late"].includes(record.status)).length / graded.length) : 0;
   const exportCsv = () => { const header = ["Date", "Roll Number", "Name", "Status", "Marked At"]; const rows = filtered.map((record) => [record.attendance_date, record.roll_no, record.name, record.status, record.marked_at]); const csv = [header, ...rows].map((row) => row.map((value) => `"${String(value ?? "").replaceAll('"', '""')}"`).join(",")).join("\n"); const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" }); const url = URL.createObjectURL(blob); const link = document.createElement("a"); link.href = url; link.download = `campuseye-attendance-${date || "all"}.csv`; link.click(); URL.revokeObjectURL(url); };
-  return <section><div className="panel report-toolbar"><div><span className="eyebrow">ATTENDANCE REPORTS</span><h3>Search and review records</h3><p>Filter attendance by date or roll number, then export the current result set.</p></div><div className="report-filters"><label className="field"><span>Date</span><input type="date" value={date} onChange={(e) => setDate(e.target.value)} /></label><label className="field"><span>Roll number</span><input value={rollNo} onChange={(e) => setRollNo(e.target.value)} placeholder="Search roll number" /></label><button className="secondary-button" onClick={() => { setDate(""); setRollNo(""); }}>Clear</button><button className="primary-button" onClick={exportCsv} disabled={!filtered.length}>Export CSV</button></div></div><section className="stat-grid"><StatCard label="Matching Records" value={loading ? "—" : filtered.length} icon="▤" /><StatCard label="Students Present" value={loading ? "—" : presentStudents.size} icon="✓" /><StatCard label="Reviewed Lecture Rate" value={loading ? "—" : `${rate}%`} icon="↗" /><StatCard label="Registered Students" value={loading ? "—" : students.length} icon="◌" /></section><div className="panel"><div className="panel-heading"><div><span className="eyebrow">RESULTS</span><h3>Attendance records</h3></div><span className="count-badge">{filtered.length}</span></div>{filtered.length === 0 ? <EmptyState text="No attendance records match these filters." /> : <div className="table-wrap"><table><thead><tr><th>Date</th><th>Student</th><th>Roll number</th><th>Status</th><th>Marked at</th></tr></thead><tbody>{filtered.map((record) => <tr key={record.id}><td>{record.attendance_date}</td><td>{record.name}</td><td>{record.roll_no}</td><td><span className="present-badge">{record.status}</span></td><td>{new Date(record.marked_at).toLocaleString()}</td></tr>)}</tbody></table></div>}</div></section>;
+  return <section><div className="panel report-toolbar"><div><span className="eyebrow">ATTENDANCE REPORTS</span><h3>Search and review records</h3><p>Filter attendance by date or roll number, then export the current result set.</p></div><div className="report-filters"><label className="field"><span>Date</span><input type="date" value={date} onChange={(e) => setDate(e.target.value)} /></label><label className="field"><span>Roll number</span><input value={rollNo} onChange={(e) => setRollNo(e.target.value)} placeholder="Search roll number" /></label><button className="secondary-button" onClick={() => { setDate(""); setRollNo(""); }}>Clear</button><button className="primary-button" onClick={exportCsv} disabled={!filtered.length}>Export CSV</button></div></div><section className="stat-grid"><StatCard label="Matching Records" value={loading ? "—" : filtered.length} icon="▤" /><StatCard label="Students Present" value={loading ? "—" : presentStudents.size} icon="✓" /><StatCard label="Finalized Lecture Rate" value={loading ? "—" : `${rate}%`} icon="↗" /><StatCard label="Registered Students" value={loading ? "—" : students.length} icon="◌" /></section><div className="panel"><div className="panel-heading"><div><span className="eyebrow">RESULTS</span><h3>Attendance records</h3></div><span className="count-badge">{filtered.length}</span></div>{filtered.length === 0 ? <EmptyState text="No attendance records match these filters." /> : <div className="table-wrap"><table><thead><tr><th>Date</th><th>Student</th><th>Roll number</th><th>Status</th><th>Marked at</th></tr></thead><tbody>{filtered.map((record) => <tr key={record.id}><td>{record.attendance_date}</td><td>{record.name}</td><td>{record.roll_no}</td><td><span className="present-badge">{record.status}</span></td><td>{new Date(record.marked_at).toLocaleString()}</td></tr>)}</tbody></table></div>}</div></section>;
 }
 
 function AdminPage({ onDataChanged }) {
@@ -1046,7 +931,7 @@ function LoginPage({ onLogin }) {
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [adminToken, setAdminToken] = useState("");
-  const [profile, setProfile] = useState({ name: "", roll_no: "", department: "", year: "" });
+  const [enrollmentStep, setEnrollmentStep] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
@@ -1060,10 +945,11 @@ function LoginPage({ onLogin }) {
       return;
     }
     setUsername(normalizedUsername);
+    if (registering && role === "student") { setEnrollmentStep(true); return; }
     setBusy(true);
     try {
       if (registering) {
-        const result = await api.registerAccount({ username: normalizedUsername, password, role, ...(role === "student" ? profile : {}), ...(role === "admin" ? { admin_token: adminToken } : {}) });
+        const result = await api.registerAccount({ username: normalizedUsername, password, role, ...(role === "admin" ? { admin_token: adminToken } : {}) });
         setRegistering(false); setPassword(""); setConfirmPassword(""); setAdminToken(""); setMessage(result.message);
       } else {
         const result = await api.login(normalizedUsername, password, role);
@@ -1074,17 +960,21 @@ function LoginPage({ onLogin }) {
     } catch (err) { setError(err.message); }
     finally { setBusy(false); }
   };
+  if (enrollmentStep) return <main className="student-signup">
+    <header className="role-header"><div><span className="eyebrow">CAMPUSEYE · STUDENT SIGNUP</span><h1>Complete your student registration</h1><p>Account: {username}. Add your profile and 3–8 face photos. Your account is created after all photos pass validation.</p><p>If your roll number already has a profile, ask an administrator to link your login.</p></div><button type="button" className="secondary-button" disabled={busy} onClick={() => { setEnrollmentStep(false); setError(""); }}>Back to credentials</button></header>
+    {error && <div role="alert" className="inline-error">{error}</div>}
+    <RegisterPage account={{ username, password }} onBusyChange={(value) => { setBusy(value); if (value) setError(""); }} onError={setError} onRegistered={(text) => { setEnrollmentStep(false); setRegistering(false); setPassword(""); setConfirmPassword(""); setMessage(text); }} />
+  </main>;
   return <div className="login-shell"><div className="panel login-card"><div className="brand-mark">CE</div><span className="eyebrow">CAMPUSEYE</span><h1>{registering ? "Create your account" : "Welcome back"}</h1>
     <p>{registering ? "Students can sign in immediately. Teacher registrations require administrator approval." : "Choose your role to access your workspace."}</p>
     <form onSubmit={submit}>
       <Field label={registering ? "Register as" : "Sign in as"} value={role} onChange={(value) => { setRole(value); setAdminToken(""); setError(""); }} disabled={busy} required><option value="student">Student</option><option value="teacher">Teacher</option><option value="admin">Admin</option></Field>
       <label className="field"><span>Username</span><input value={username} onChange={(e) => setUsername(e.target.value)} maxLength={100} autoComplete="username" disabled={busy} required /></label>
-      {registering && role === "student" && <><p>Use a new roll number. If your student profile already exists, ask an administrator to create and link your login.</p>{[["name", "Full name"], ["roll_no", "Roll number"], ["department", "Department"], ["year", "Year"]].map(([key, label]) => <Field key={key} label={label} value={profile[key]} onChange={(value) => setProfile({ ...profile, [key]: value })} disabled={busy} required />)}</>}
       <label className="field"><span>{registering ? "Password (at least 12 characters)" : "Password"}</span><input type="password" value={password} onChange={(e) => setPassword(e.target.value)} minLength={registering ? 12 : undefined} maxLength={200} autoComplete={registering ? "new-password" : "current-password"} disabled={busy} required /></label>
       {registering && <label className="field"><span>Confirm password</span><input type="password" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} autoComplete="new-password" disabled={busy} required /></label>}
       {registering && role === "admin" && <label className="field"><span>Administrator registration token</span><input type="password" value={adminToken} onChange={(e) => setAdminToken(e.target.value)} autoComplete="off" disabled={busy} required /></label>}
       {error && <div role="alert" className="inline-error">{error}</div>}{message && <div role="status" className="inline-error inline-success">{message}</div>}
-      <button className="primary-button" disabled={busy}>{busy ? "Please wait…" : registering ? "Create account" : "Sign in"}</button>
+      <button className="primary-button" disabled={busy}>{busy ? "Please wait…" : registering ? (role === "student" ? "Continue to profile & photos" : "Create account") : "Sign in"}</button>
     </form><button type="button" className="secondary-button auth-mode-switch" disabled={busy} onClick={switchMode}>{registering ? "Already registered? Sign in" : "Create an account"}</button>
   </div></div>;
 }
@@ -1142,29 +1032,27 @@ function RoleWorkspace({ role, username, onLogout }) {
     {!data && !error && <p role="status">Loading your workspace…</p>}
     {data && (student || page === "dashboard") && <>
       <section className="stat-grid">
-        {student ? <><StatCard label="Reviewed attendance" value={analytics.total_records ? `${analytics.attendance_percentage}%` : "—"} icon="↗" /><StatCard label="Reviewed lectures" value={analytics.total_records} icon="▤" /><StatCard label="Present (including late)" value={analytics.present_count} icon="✓" /><StatCard label="Absent" value={analytics.absent_count} icon="◌" /></> : <><StatCard label="Assigned courses" value={courses.length} icon="▤" /><StatCard label="Assigned classrooms" value={data[0].length} icon="▦" /><StatCard label="Live sessions" value={data[2].filter((row) => row.status === "running").length} icon="◉" /><StatCard label="Awaiting lecture approval" value={data[2].filter((row) => row.status !== "running" && row.status !== "reviewed").length} icon="✓" /></>}
+        {student ? <><StatCard label="Finalized attendance" value={analytics.total_records ? `${analytics.attendance_percentage}%` : "—"} icon="↗" /><StatCard label="Finalized lectures" value={analytics.total_records} icon="▤" /><StatCard label="Present (including late)" value={analytics.present_count} icon="✓" /><StatCard label="Absent" value={analytics.absent_count} icon="◌" /></> : <><StatCard label="Assigned courses" value={courses.length} icon="▤" /><StatCard label="Assigned classrooms" value={data[0].length} icon="▦" /><StatCard label="Live sessions" value={data[2].filter((row) => row.status === "running").length} icon="◉" /><StatCard label="Incomplete captures" value={data[2].filter((row) => !["running", "completed", "reviewed"].includes(row.status)).length} icon="✓" /></>}
       </section>
       <section className="panel"><h2>{student ? "My courses" : "Assigned courses & rosters"}</h2>
         {!courses.length ? <EmptyState text={student ? "You are not enrolled in any courses yet. Contact your administrator." : "No courses are assigned to your account yet. Ask an administrator to assign a course, roster, and camera."} /> : <div className="table-wrap"><table><thead><tr><th>Course</th><th>Section</th><th>Schedule</th>{!student && <th>Enrolled students</th>}</tr></thead><tbody>{courses.map((course) => <tr key={course.id}><td>{course.course}</td><td>{course.section}</td><td>{days(course.weekdays)} · {course.start_time}–{course.end_time}</td>{!student && <td>{course.student_ids.length}</td>}</tr>)}</tbody></table></div>}
       </section>
-      {student && <section className="panel"><h2>My attendance history</h2><p>Percentages include reviewed lectures only. Pending lectures, excused attendance, and device-camera demo marks are excluded.</p>
-        {!data.records.length ? <EmptyState text="No attendance records yet." /> : <div className="table-wrap"><table><thead><tr><th>Date</th><th>Lecture</th><th>Status</th><th>Approval</th></tr></thead><tbody>{data.records.map((row, index) => <tr key={index}><td>{row.date}</td><td>{row.session_id ? `Lecture ${row.session_id}` : "Device camera"}</td><td>{row.status}</td><td>{row.session_id ? (row.reviewed ? "Reviewed" : "Awaiting approval") : "Demo record"}</td></tr>)}</tbody></table></div>}
+      {student && <section className="panel"><h2>My attendance history</h2><p>Percentages include finalized lectures only. Incomplete lectures, excused attendance, and device-camera demo marks are excluded.</p>
+        {!data.records.length ? <EmptyState text="No attendance records yet." /> : <div className="table-wrap"><table><thead><tr><th>Date</th><th>Lecture</th><th>Status</th><th>Session</th></tr></thead><tbody>{data.records.map((row, index) => <tr key={index}><td>{row.date}</td><td>{row.session_id ? `Lecture ${row.session_id}` : "Device camera"}</td><td>{row.status}</td><td>{row.session_id ? (row.reviewed ? "Finalized" : "Not finalized") : "Demo record"}</td></tr>)}</tbody></table></div>}
       </section>}
     </>}
     {data && !student && page === "courses" && <TeacherCourses username={username} />}
-    {data && !student && page === "attendance" && <AttendancePage classrooms={data[0]} students={[]} allowDeviceCamera={false} onReview={() => setPage("review")} onResult={setNotice} />}
+    {data && !student && page === "attendance" && <AttendancePage classrooms={data[0]} students={[]} onReview={() => setPage("review")} onResult={setNotice} />}
     {data && !student && page === "review" && <TeacherReviewPage />}
   </main>;
 }
 
-/** Review remains explicit: no face candidate or missed detection becomes a final mark. */
+/** Review only camera absences; recognized presence is applied automatically. */
 function SessionReview() {
   const [sessions, setSessions] = useState([]);
   const [id, setId] = useState("");
   const [records, setRecords] = useState([]);
-  const [events, setEvents] = useState([]);
   const [history, setHistory] = useState([]);
-  const [reasons, setReasons] = useState({});
   const selectionRef = useRef(id);
   selectionRef.current = id;
   const [error, setError] = useState("");
@@ -1174,10 +1062,9 @@ function SessionReview() {
     const all = await api.sessions();
     setSessions(all);
     if (sessionId) {
-      const [attendance, evidence, reviews] = await Promise.all([api.sessionAttendance(sessionId), api.sessionEvents(sessionId), api.reviews(sessionId)]);
-      // Ignore an old request if the teacher selected another lecture meanwhile.
+      const [attendance, reviews] = await Promise.all([api.sessionAttendance(sessionId), api.reviews(sessionId)]);
       if (String(selectionRef.current) !== String(sessionId)) return;
-      setRecords(attendance.records); setEvents(evidence); setHistory(reviews);
+      setRecords(attendance.records); setHistory(reviews);
     }
   };
   useEffect(() => {
@@ -1186,24 +1073,31 @@ function SessionReview() {
     load(); const timer = setInterval(load, 5000);
     return () => { active = false; clearInterval(timer); };
   }, [id]);
-  const act = async (action) => {
+  const act = async (action, success) => {
     setBusy(true); setError(""); setMessage("");
-    try { const result = await action(); setMessage(result.status === "reviewed" ? "Lecture approved successfully." : result.status === "camera_stopped" ? "Camera stopped. Review every student before approving the lecture." : "Attendance decision saved successfully."); await reload(); } catch (err) { setError(err.message); } finally { setBusy(false); }
+    try { await action(); setMessage(success); await reload(); }
+    catch (err) { setError(err.message); }
+    finally { setBusy(false); }
   };
   const selected = sessions.find((item) => String(item.id) === String(id));
-  return <section className="panel"><h2>Teacher review</h2><p>Verify physical attendance using classroom observations or a roll call. Unknown, occluded, missed, or spoofed faces require a human decision. Liveness detection is future work.</p>
-    <Field label="Lecture" value={id} onChange={(value) => { setId(value); setRecords([]); setEvents([]); setHistory([]); }}><option value="">Choose a session</option>{sessions.map((item) => <option key={item.id} value={item.id}>#{item.id} · {new Date(item.started_at).toLocaleString()} · {item.status}</option>)}</Field>
-    {sessions.length === 0 && <p>No CCTV lecture sessions yet. To review browser-camera attendance, select Device camera attendance above.</p>}
+  const finalized = ["completed", "reviewed"].includes(selected?.status);
+  const absences = records.filter((row) => row.status === "absent");
+  const present = records.filter((row) => ["present", "late"].includes(row.status));
+  return <section className="panel"><h2>Review camera absences</h2><p>Recognized students are marked present automatically. After the session ends, only correct students the camera missed or confirm excused absences. Leave genuinely absent students unchanged.</p>
+    <Field label="Lecture" value={id} disabled={busy} onChange={(value) => { setId(value); setRecords([]); setHistory([]); setError(""); setMessage(""); }}><option value="">Choose a session</option>{sessions.map((item) => <option key={item.id} value={item.id}>#{item.id} · {new Date(item.started_at).toLocaleString()} · {item.status}</option>)}</Field>
+    {sessions.length === 0 && <p>No lecture sessions yet.</p>}
     {message && <div role="status" className="inline-error inline-success">{message}</div>}
-    {error && <p className="inline-error">{error}</p>}
-    {/* A running lecture remains recoverable after navigation or a page reload. */}
-    {selected?.status === "running" && <button className="secondary-button" disabled={busy} onClick={() => act(async () => { await api.stopSession(id); return { status: "camera_stopped" }; })}>Stop camera to review attendance</button>}
-    {records.map((row) => <div className="panel" key={row.student_id}><strong>{row.roll_no} · {row.name} · {row.status}</strong>
-      <p>{events.some((event) => event.student_id === row.student_id) ? "Face candidate recorded; verify identity and physical presence." : "No identity evidence. Do not infer absence from the camera."}</p>
-      <input aria-label={`Review reason for ${row.name}`} placeholder="Reason / how attendance was verified" maxLength={500} value={reasons[row.student_id] || ""} onChange={(event) => setReasons({ ...reasons, [row.student_id]: event.target.value })} />
-      {["present", "absent", "excused"].map((status) => <button type="button" className="secondary-button" key={status} disabled={busy || selected?.status === "running" || (reasons[row.student_id] || "").trim().length < 5} onClick={() => act(() => api.review(id, row.student_id, status, reasons[row.student_id]))}>{status}</button>)}
-    </div>)}
-    {id && <button className="primary-button" disabled={busy || selected?.status === "running"} onClick={() => act(() => api.approve(id))}>Approve reviewed lecture</button>}
+    {error && <p role="alert" className="inline-error">{error}</p>}
+    {selected?.status === "running" && <><p>{present.length} students recognized so far. Absences are assigned when the camera session is completed.</p><button type="button" className="secondary-button" disabled={busy} onClick={() => act(() => api.stopSession(id), "Session ended. A successful capture finalizes attendance automatically; review only missed detections.")}>End camera session</button></>}
+    {selected?.status === "stopped" && <button type="button" className="secondary-button" disabled={busy} onClick={() => act(() => api.approve(id), "Previous session finalized. Only absent students need corrections.")}>Finalize previous stopped session</button>}
+    {selected && ["failed", "incomplete"].includes(selected.status) && <p role="status">This capture was interrupted. It has not assigned automatic absences or entered attendance percentages. Start a replacement session for a complete capture.</p>}
+    {finalized && <><p>{present.length} present · {absences.length} absent · {records.filter((row) => row.status === "excused").length} excused</p>
+      {absences.length === 0 ? <EmptyState text="No absences to review." /> : absences.map((row) => <div className="panel" key={row.student_id}><h3>{row.roll_no} · {row.name}</h3><p>Absent. Leave unchanged if the student did not attend.</p><div className="camera-actions">
+        <button type="button" className="secondary-button" disabled={busy} onClick={() => act(() => api.review(id, row.student_id, "present", ""), `${row.name} marked present.`)}>Mark present</button>
+        <button type="button" className="secondary-button" disabled={busy} onClick={() => act(() => api.review(id, row.student_id, "excused", ""), `${row.name}'s absence confirmed excused.`)}>Confirm excused</button>
+      </div></div>)}
+    </>}
+    {present.length > 0 && <details><summary>Present students ({present.length})</summary>{present.map((row) => <p key={row.student_id}>{row.roll_no} · {row.name}</p>)}</details>}
     {history.length > 0 && <details><summary>Correction history</summary>{history.map((row) => <p key={row.id}>{row.actor} · student {row.student_id} · {row.previous_status} → {row.status}: {row.reason}</p>)}</details>}
   </section>;
 }
@@ -1288,53 +1182,38 @@ function AcademicPage({ students, classrooms }) {
   </section>;
 }
 
-/** Keep daily demo corrections separate from reviewed academic lecture sessions. */
+/** Keep daily demo corrections separate from finalized academic lecture sessions. */
 function TeacherReviewPage({ onChanged }) {
-  const [mode, setMode] = useState("device");
+  const [mode, setMode] = useState("cctv");
   return <section className="panel"><h2>Teacher Review</h2>
-    <div className="attendance-mode-tabs"><button className={mode === "device" ? "active" : ""} onClick={() => setMode("device")}>Device camera attendance</button><button className={mode === "cctv" ? "active" : ""} onClick={() => setMode("cctv")}>CCTV lecture sessions</button></div>
+    <div className="attendance-mode-tabs"><button className={mode === "device" ? "active" : ""} onClick={() => setMode("device")}>Previous demo absences</button><button className={mode === "cctv" ? "active" : ""} onClick={() => setMode("cctv")}>Lecture absences</button></div>
     {mode === "device" ? <DeviceAttendanceReview onChanged={onChanged} /> : <SessionReview />}
   </section>;
 }
 
+/** Device-camera presence also needs no approval; only existing absences are editable. */
 function DeviceAttendanceReview({ onChanged }) {
   const [records, setRecords] = useState([]);
-  const [reasons, setReasons] = useState({});
   const [message, setMessage] = useState(null);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const reload = async () => { setRecords(await api.deviceReviews()); };
   useEffect(() => { reload().catch((err) => setMessage({ type: "error", text: err.message })).finally(() => setLoading(false)); }, []);
-  const [reasonErrors, setReasonErrors] = useState({});
-  const reasonInputs = useRef({});
   const review = async (row, status) => {
-    // Keep invalid actions actionable: explain the missing audit reason and
-    // focus its field instead of leaving an apparently unresponsive button.
-    const reason = (reasons[row.id] || "").trim();
-    if (reason.length < 5) {
-      setReasonErrors((current) => ({ ...current, [row.id]: "Enter at least 5 characters explaining how attendance was verified." }));
-      reasonInputs.current[row.id]?.focus();
-      return;
-    }
-    setReasonErrors((current) => ({ ...current, [row.id]: "" }));
     setBusy(true); setMessage(null);
     try {
-      await api.reviewDevice(row.id, status, reason);
-      setMessage({ type: "success", text: `Review saved for ${row.name}: ${status}.` });
-      try { await reload(); } catch (err) { setMessage({ type: "error", text: "Review saved, but the list could not refresh: " + err.message }); }
-      onChanged?.();
-    } catch (err) { setMessage({ type: "error", text: err.message }); } finally { setBusy(false); }
+      await api.reviewDevice(row.id, status, "");
+      setMessage({ type: "success", text: `${row.name}: ${status === "present" ? "marked present" : "absence confirmed excused"}.` });
+      await reload(); onChanged?.();
+    } catch (err) { setMessage({ type: "error", text: err.message }); }
+    finally { setBusy(false); }
   };
-  return <section><p>Review existing browser-camera marks here. These daily demo records remain separate from lecture percentages. Confirm physical attendance before saving a decision.</p>
+  const absences = records.filter((row) => row.status === "absent");
+  return <section><p>Recognized students are already present. Correct only missed students or confirm excused absences. Unchanged students remain absent. Device-camera demo records remain separate from lecture percentages.</p>
     {message && <div role="status" className={"inline-error " + (message.type === "success" ? "inline-success" : "")}>{message.text}</div>}
-    {loading ? <p>Loading attendance…</p> : records.length === 0 ? <p>No device-camera attendance records are available for your assigned students. CCTV attendance is under the other tab.</p> : records.map((row) => <div className="panel" key={row.id}>
-      <h3>{row.name} · {row.roll_no}</h3><p>Room {row.room} · {row.date} · {row.status} · {row.reviewed ? "Reviewed" : "Awaiting teacher review"}</p>
-      {row.reviewed && <p>Last reviewed by {row.actor}: {row.reason}</p>}
-      <label className="field review-reason"><span>How was attendance verified?</span>
-        <input ref={(element) => { if (element) reasonInputs.current[row.id] = element; else delete reasonInputs.current[row.id]; }} aria-label={`Review reason for ${row.name}`} aria-describedby={`review-help-${row.id}`} aria-invalid={Boolean(reasonErrors[row.id])} placeholder="For example: Confirmed during classroom roll call" maxLength={500} disabled={busy} value={reasons[row.id] || ""} onChange={(event) => { setReasons((current) => ({ ...current, [row.id]: event.target.value })); setReasonErrors((current) => ({ ...current, [row.id]: "" })); }} />
-      </label>
-      <p id={`review-help-${row.id}`} className={reasonErrors[row.id] ? "inline-error" : "review-help"} role={reasonErrors[row.id] ? "alert" : undefined}>{reasonErrors[row.id] || "A reason of at least 5 characters is required before confirming attendance."}</p>
-      <div className="camera-actions">{["present", "absent", "excused"].map((status) => <button type="button" key={status} className="secondary-button" disabled={busy} onClick={() => review(row, status)}>{busy ? "Saving…" : `Confirm ${status}`}</button>)}</div>
+    {loading ? <p>Loading absences…</p> : absences.length === 0 ? <EmptyState text="No device-camera absences to review. For lecture attendance, open Lecture absences." /> : absences.map((row) => <div className="panel" key={row.id}>
+      <h3>{row.name} · {row.roll_no}</h3><p>Room {row.room} · {row.date} · absent</p>
+      <div className="camera-actions"><button type="button" className="secondary-button" disabled={busy} onClick={() => review(row, "present")}>Mark present</button><button type="button" className="secondary-button" disabled={busy} onClick={() => review(row, "excused")}>Confirm excused</button></div>
     </div>)}
   </section>;
 }
@@ -1375,6 +1254,14 @@ function TeacherCourses({ username }) {
     Promise.all([api.sections(), api.teachingOptions()]).then(([saved, directory]) => { if (active) { setCourses(saved); setOptions(directory); } }).catch((err) => { if (active) setError(err.message); });
     return () => { active = false; };
   }, []);
+  const refreshDirectory = async () => {
+    setBusy(true); setError("");
+    try {
+      const [saved, directory] = await Promise.all([api.sections(), api.teachingOptions()]);
+      setCourses(saved); setOptions(directory);
+    } catch (err) { setError(err.message); }
+    finally { setBusy(false); }
+  };
   const save = async (event) => {
     event.preventDefault(); setBusy(true); setError(""); setMessage("");
     try {
@@ -1389,7 +1276,7 @@ function TeacherCourses({ username }) {
     setForm({ ...course, classroom_id: String(course.classroom_id), weekdays: String(course.weekdays).split(",").map(Number) });
     setError(""); setMessage("");
   };
-  return <section className="panel"><h2>My courses & rosters</h2><p>Create a course to assign it to yourself. Changes take effect immediately. Administrators can view and reassign all courses.</p>
+  return <section className="panel"><h2>My courses & rosters</h2><p>Create a course to assign it to yourself. Changes take effect immediately. Administrators can view and reassign all courses.</p><button type="button" className="secondary-button" disabled={busy} onClick={refreshDirectory}>Refresh courses &amp; student list</button>
     {error && <p role="alert" className="inline-error">{error}</p>}{message && <p role="status" className="inline-error inline-success">{message}</p>}
     {!options ? <p role="status">{error ? "Course setup could not load. Reopen My courses to retry." : "Loading course setup…"}</p> : <form onSubmit={save}>
       <h3>{id ? "Edit course" : "Create course"}</h3>

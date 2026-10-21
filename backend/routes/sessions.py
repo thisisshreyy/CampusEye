@@ -51,6 +51,9 @@ class SessionResponse(BaseModel):
     status: str
     camera_url: str
     worker_running: bool
+    source: str
+    scheduled_end_at: datetime | None
+    remaining_seconds: int | None
 
 
 def _redact_url(value: str) -> str:
@@ -75,6 +78,9 @@ def _response(session, cctv):
         status=session.status,
         camera_url="[protected camera stream]",
         worker_running=bool(cctv and cctv.status(session.id)),
+        source=session.source,
+        scheduled_end_at=session.scheduled_end_at,
+        remaining_seconds=max(0, int((session.scheduled_end_at - now_local()).total_seconds())) if session.scheduled_end_at and session.status == "running" else None,
     )
 
 
@@ -173,12 +179,18 @@ def stop_session(
         raise HTTPException(status_code=404, detail="Session not found")
     _authorize_session(db, session, user)
     cctv = request.app.state.cctv_service
+    if session.source == "device":
+        # End the browser capture through its own lifecycle, never the RTSP worker.
+        db.rollback()
+        request.app.state.device_lecture_service.finish(session_id)
+        db.expire_all()
+        return _response(db.get(ClassSession, session_id), cctv)
     try:
         cctv.stop(session_id)
     except RuntimeError as exc:
         raise HTTPException(status_code=504, detail="CCTV worker did not stop cleanly") from exc
     db.refresh(session)
-    # Worker shutdown preserves evidence; only a teacher may decide attendance.
+    # A missing worker cannot certify a complete capture; preserve its incomplete state.
     if session.status == "running":
         session.status = "incomplete"
         session.ended_at = now_local()
@@ -297,8 +309,8 @@ def _authorize_session(db, session, user):
 
 
 class ReviewDecision(BaseModel):
-    status: str = Field(pattern="^(present|absent|excused)$")
-    reason: str = Field(min_length=5, max_length=500)
+    status: str = Field(pattern="^(present|excused)$")
+    reason: str = Field(default="", max_length=500)
 
 
 @router.put("/{session_id}/review/{student_id}")
@@ -311,17 +323,15 @@ def review_attendance(
 ):
     """Apply a teacher decision atomically with its immutable correction history.
 
-    The session lock serializes reviews and completion. Recognition is evidence
-    only: a face match alone never establishes physical presence or liveness.
+    The session lock serializes corrections with completion. Only an existing
+    absence can be changed; automatic present marks need no teacher approval.
     """
     session = db.scalar(select(ClassSession).where(ClassSession.id == session_id).with_for_update())
     if session is None:
         raise HTTPException(404, "Session not found")
     _authorize_session(db, session, user)
-    if session.status == "running":
-        raise HTTPException(409, "Stop the camera before reviewing attendance")
-    if not payload.reason.strip() or len(payload.reason.strip()) < 5:
-        raise HTTPException(422, "A meaningful review reason is required")
+    if session.status not in {"completed", "reviewed"}:
+        raise HTTPException(409, "Finish a successful camera session before correcting absences")
     if not db.scalar(
         select(SessionParticipant.id).where(
             SessionParticipant.session_id == session_id, SessionParticipant.student_id == student_id
@@ -333,16 +343,13 @@ def review_attendance(
             Attendance.session_id == session_id, Attendance.student_id == student_id
         )
     )
-    previous = attendance.status if attendance else "pending"
-    if attendance is None:
-        attendance = Attendance(
-            session_id=session_id,
-            classroom_id=session.classroom_id,
-            student_id=student_id,
-            attendance_date=session.started_at.date(),
-            marked_at=now_local(),
-        )
-        db.add(attendance)
+    if attendance is None or attendance.status != "absent":
+        raise HTTPException(409, "Only absent students need teacher review")
+    previous = attendance.status
+    reason = payload.reason.strip() or (
+        "Teacher verified the student was present despite missed camera recognition"
+        if payload.status == "present" else "Teacher confirmed an excused absence"
+    )
     attendance.status = payload.status
     attendance.marked_at = now_local()
     db.add(
@@ -352,7 +359,7 @@ def review_attendance(
             actor=user.username,
             previous_status=previous,
             status=payload.status,
-            reason=payload.reason.strip(),
+            reason=reason,
         )
     )
     db.commit()
@@ -367,21 +374,16 @@ def approve_session(
     if session is None:
         raise HTTPException(404, "Session not found")
     _authorize_session(db, session, user)
-    if session.status == "running":
-        raise HTTPException(409, "Stop the camera first")
-    roster = set(
-        db.scalars(
-            select(SessionParticipant.student_id).where(SessionParticipant.session_id == session_id)
-        )
-    )
-    reviewed = set(
-        db.scalars(
-            select(AttendanceReview.student_id).where(AttendanceReview.session_id == session_id)
-        )
-    )
-    if not roster or not roster.issubset(reviewed):
-        raise HTTPException(409, "Review every student before approving this lecture")
-    session.status = "reviewed"
+    # Retain this endpoint for older stopped sessions. New successful sessions
+    # finalize automatically and never require per-student approval.
+    if session.status in {"completed", "reviewed"}:
+        return {"session_id": session_id, "status": session.status}
+    if session.status != "stopped":
+        raise HTTPException(409, "Only a successfully stopped lecture can be finalized")
+    from backend.services.attendance_service import finalize_session_attendance
+
+    finalize_session_attendance(db, session_id)
+    session.status = "completed"
     db.commit()
     return {"session_id": session_id, "status": session.status}
 

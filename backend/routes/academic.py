@@ -200,7 +200,7 @@ def student_portal(db: Session = Depends(get_db), user: CurrentUser = Depends(re
         .order_by(Attendance.attendance_date.desc())
     ).all()
     from backend.models import ClassSession
-    reviewed_ids = set(db.scalars(select(ClassSession.id).where(ClassSession.status == "reviewed")))
+    reviewed_ids = set(db.scalars(select(ClassSession.id).where(ClassSession.status.in_(["completed", "reviewed"]))))
     # Enrollment is filtered by the signed identity, never a client student ID.
     courses = db.scalars(
         select(CourseSection).join(SectionEnrollment)

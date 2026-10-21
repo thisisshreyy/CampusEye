@@ -100,32 +100,33 @@ def mark_attendance(
 
 
 def finalize_session_attendance(db: Session, session_id: int):
-    """Leave unseen roster members pending until a teacher makes a decision."""
-    from backend.models import SessionParticipant
+    """Fill unseen roster members as absent after a successful camera session.
 
+    Existing present, excused and corrected records are preserved. Repeating
+    finalization cannot duplicate records or undo a teacher's correction.
+    """
     session = db.get(ClassSession, session_id)
     if session is None:
         raise ValueError("Session not found")
-
-    existing_ids = set(
-        db.scalars(
-            select(Attendance.student_id).where(Attendance.session_id == session_id)
-        ).all()
-    )
+    records = {row.student_id: row for row in db.scalars(
+        select(Attendance).where(Attendance.session_id == session_id)
+    )}
     expected_ids = db.scalars(
         select(SessionParticipant.student_id).where(SessionParticipant.session_id == session_id)
     ).all()
-
     for student_id in expected_ids:
-        if student_id not in existing_ids:
-            db.add(
-                Attendance(
-                    student_id=student_id,
-                    classroom_id=session.classroom_id,
-                    session_id=session.id,
-                    attendance_date=session.started_at.date(),
-                    marked_at=now_local(),
-                    status="pending",
-                )
-            )
+        existing = records.get(student_id)
+        if existing is not None:
+            if existing.status == "pending":
+                existing.status = "absent"
+                existing.marked_at = now_local()
+            continue
+        db.add(Attendance(
+            student_id=student_id,
+            classroom_id=session.classroom_id,
+            session_id=session.id,
+            attendance_date=session.started_at.date(),
+            marked_at=now_local(),
+            status="absent",
+        ))
     db.flush()
