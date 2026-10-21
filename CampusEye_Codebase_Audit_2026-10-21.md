@@ -2,7 +2,9 @@
 
 **Updated:** 21 October 2026  
 **Sources:** `AI-Attendance-System-main.zip`, 12-slide `campuseye presentation 1.pptx`, and `CampusEye_Chat_Transcript_and_Progress.docx`.  
-**Scope:** Source snapshot and a separately patched review copy, **not** the current GitHub branch. **Overall:** Substantial prototype with important correctness fixes, but **not yet verified for live classroom deployment**.
+**Current scope:** This local working tree now includes the implementation pass below. Earlier ZIP/patch findings remain historical context. No commit, push or production deployment was performed. **Overall:** Teacher-reviewed lecture attendance is implemented; classroom reliability and production operation still require external validation.
+
+**Current-pass changes:** CCTV identity candidates never automatically mark presence or absence. Every student requires an explicit teacher decision and reason, followed by lecture approval. Persistent course sections/enrollment/timetables, role-scoped teacher/student accounts, a private student portal, camera management, encrypted RTSP secrets/rotation, camera-network validation, bounded capture/workers/events, consent recording/withdrawal, retention, HTTPS deployment and backup/restore tooling are now implemented. See [operation instructions](deploy/README.md). Existing bearer tokens must be replaced by signing in again. Existing students need documented consent recorded before their embeddings enter recognition. Sessions now require a saved `section_id`; their roster is snapshotted from enrollment.
 
 ## 1. What the project actually is
 
@@ -37,10 +39,10 @@ flowchart TD
 | CCTV first, laptop and Phone Link for demo | **Matches user-confirmed design**; device workflow requires browser permission |
 | Classroom-specific attendees | **Incorrect in original** (all students inserted); **explicit roster added in reviewed copy** |
 | Automatic present/absent, duplicate prevention | **Implemented with safeguards in reviewed copy**; still needs PostgreSQL/live tests |
-| Teacher approval of uncertain matches | **Missing**, although PPT proposes it |
-| Student-specific authenticated dashboard | **Missing** |
-| Teacher dashboard and authorization | Admin console exists; **teacher role/RBAC missing** |
-| Anti-spoofing and liveness checks | **Missing**, despite architecture slide |
+| Teacher approval of uncertain matches | **Implemented:** explicit per-student decisions, reasons, correction history and lecture approval |
+| Student-specific authenticated dashboard | **Implemented:** private role-scoped student portal |
+| Teacher dashboard and authorization | **Implemented:** teacher account, assigned-section access and review workspace |
+| Anti-spoofing and liveness checks | **Future work:** no liveness claim; face evidence cannot finalize attendance |
 | Real-time reporting | **Partial**: polling and on-demand analytics, not a fully push-updated dashboard |
 | React + Tailwind | **React yes; Tailwind no** (custom CSS) |
 | Production-ready CCTV scalability | **Not demonstrated**; no actual camera, calibrated accuracy, or full deployment evidence |
@@ -65,21 +67,29 @@ These changes are available in the accompanying **reviewed ZIP and `.patch`**. T
 
 **Compatibility note:** The reviewed `POST /sessions` API now requires `student_ids` (breaking change). A session cannot start without an explicitly chosen roster; this prevents accidental campus-wide absence generation. The current roster selector is a **manual interim implementation**, not persistent course enrollment.
 
-## 4. Remaining blockers / work not claimed fixed
+## 4. Current implementation and remaining external work
 
-1. **P0 · Attendance verification:** Add teacher review/correction and a reliable policy for uncertain, occluded, and missed students. A visually absent face is not necessarily an absent student. **Automatic absence remains risky** without an operational review process. Face spoofing/liveness and best-vs-second-best identity margin are still absent.
-2. **P0 · End-to-end CCTV:** Test actual RTSP cameras, reconnection, multiple faces, lighting, far-row resolution, dropped frames, long-running sessions, OpenCV blocking on unreachable streams, and cleanup. The **80-pixel default minimum face dimension** may reject distant faces; tune using labeled footage, not by blindly lowering the identity threshold.
-3. **P1 · Class data model:** Replace per-session manual roster selection with persistent **courses, sections, student enrollment, and session timetable**; define whether attendance means per lecture, class, or day. Establish a safe teacher override and audit trail.
-4. **P1 · Production deployment/security:** Configure **HTTPS**, production secrets, RTSP credential encryption/rotation, least-privilege camera network access, consent/data retention, role-based access (teacher/student/admin), and database backup/restore. Avoid exposing default-development unauthenticated API publicly. Current production Compose exposes an HTTP frontend on port 8080 and provides no TLS termination itself.
-5. **P1 · Real database + concurrent load:** Test PostgreSQL migration on an **isolated copy**, concurrent attendance inserts, class-session racing, multiple camera workers, restart recovery, long-duration memory/DB growth, and container builds. Inference locking protects shared model objects but serializes CCTV inference; throughput is unmeasured.
-6. **P2 · PPT/UI scope:** Teacher approval, student portal, liveness, configurable camera registry (the `Camera` model has no complete operational management flow), and realtime reporting need either implementation or a clear **future work** label. Current absence streak counts calendar days and analytics risk percentages lack a definitive academic timetable. Production rights/licenses for chosen InsightFace model weights must also be verified.
+| Audit item | Implemented in this pass | Still unverified / operator work |
+|---|---|---|
+| P0 attendance verification | Matches are review evidence only. Pending outcomes, present/absent/excused decisions, teacher reasons, row-locked corrections, audit history and lecture approval. Distinct-person best/runner-up identity margin. | Physical verification/roll call is required; liveness and calibrated score/margin values are future work. |
+| P0 CCTV failure handling | FFmpeg 3-second open/read deadlines, existing reconnect deadline/cleanup, 8-hour session bound, 4-worker admission bound, 5,000-event limit, shared detector/encoder locks across CCTV/enrollment/demo. An unreachable synthetic RTSP address failed in 3.01 seconds. | Actual CCTV, reconnection after real outages, multi-face lighting/occlusion/distance, long-running cleanup and throughput. No face-size/identity threshold was blindly lowered. |
+| P1 academic model | Persistent course offerings/sections, assigned teachers, enrollment, weekly timetable, historical roster snapshots. Attendance is per lecture; only approved lectures contribute to percentages. Excused/pending outcomes are excluded; streaks count lectures. | Institutional risk thresholds, rescheduling/holiday policies and academic sign-off. Timetables describe meetings; teachers start sessions explicitly. |
+| P1 production/security | Authentication in all environments; teacher/student/admin restrictions; private student portal; account revocation; encrypted RTSP URLs and key/device credential rotation; camera CIDR validation; consent/withdrawal; daily event retention; standalone HTTPS proxy stack; unexposed DB/API; non-superuser application role; backup/restore scripts. | Actual secrets/DNS/certificates, camera VLAN/firewall rules, institutional consent/record/backup retention policies, encrypted backup storage and real deployment. Production configuration deliberately requires explicit model-license approval. |
+| P1 PostgreSQL/load | Fresh and repeat initialization, missing-column upgrade and duplicate cleanup on disposable restored data, concurrent teacher decisions with audit preservation, concurrent classroom-session admission, backup/restore, non-superuser schema creation, frontend/backend container builds. | Full production-size database clone, sustained multi-camera load/memory growth, restart under live streams and hardware-backed operation. Run one backend process/replica; distributed worker ownership is not implemented. |
+| P2 UI/scope | Teacher approval/correction UI, student portal, persistent enrollment/timetable setup, camera registry/rotation, account provisioning/revocation, consent controls and periodic review refresh. | Liveness, push reporting and production scalability are explicitly future work. Exact model weight rights remain an operator verification gate. |
 
-## 5. Verification and release procedure
+## 5. Verification in this local pass
 
-**Performed on reviewed source:** Python source compilation **passed**; TypeScript parser accepted edited `App.jsx` and `api.js`; **100 selected unit tests passed**, including **12 added CCTV safety regression tests** (explicit roster validation, URL redaction, tracker cleanup, failed camera/inference, explicit stop, shutdown). `tests/test_cctv_safety.py` uses mocked camera frames and SQLite for isolation.
+No automated tests were added or run, as requested. Validation consisted of:
 
-**Not performed / not validated:** full CI (InsightFace, ONNX Runtime and test PostgreSQL missing), real PostgreSQL migration/integration tests, React `npm run build` (`npm ci --offline` blocked by uncached packages), Docker deployment, and physical CCTV/Phone Link accuracy. One existing schema test specifically checks PostgreSQL-only indexes and **cannot be validated against the SQLite smoke database**. This is **not** a claim that all production tests pass.
+- Python source compilation and Ruff over `backend` and `ai`: passed.
+- Frontend production build: passed. Compatible dependency fixes applied; online npm audit reported zero vulnerabilities at verification time.
+- Full backend import and OpenAPI generation using the built Python 3.12 container: 40 paths registered; no model startup/download was claimed.
+- Frontend and backend container builds: passed. Backend `pip check`: no broken requirements.
+- Standalone production Compose configuration and deployment shell syntax: passed. Live TLS issuance/deployment was not performed.
+- PostgreSQL 16 disposable databases: fresh/repeated migration, non-superuser role initialization, restored legacy schema with missing columns and duplicate classroom/day records, concurrent teacher decisions and running-session admission: passed. Duplicate cleanup retained presence; review history survived restore/upgrade.
+- Camera secret encryption/key rotation recovered the original URL without exposing it. An unreachable documentation-only RTSP source returned after 3.01 seconds; this does not prove real camera reconnection/recognition.
 
-**Next action sequence:** Restore the reviewed patch on a **new git branch**; inspect changes; initialize a disposable PostgreSQL instance with `python -m backend.init_db`; run complete `pytest`, Ruff, frontend `npm ci && npm run build`, Docker/Compose builds; test laptop and Phone Link demos; use a real RTSP source or sample stream to test failure handling; then evaluate labeled multi-student classroom footage and teacher correction before declaring CCTV attendance reliable.
+No project database was migrated. Validation databases/container were separate disposable resources. No camera, model accuracy, liveness, sustained load, production network policy, consent compliance or model license is claimed verified. See [deployment and review workflow](deploy/README.md) for configuration and the remaining operational boundaries.
 
-**Decision:** The source is worth developing. The patch closes several high-impact software defects, especially erroneous absences, **but no truthful assessment can call the whole system fully fixed or production-ready until the unverified classroom workflow and hardware tests are completed**.
+**Decision:** The software now provides a conservative teacher-reviewed attendance workflow. It must not be described as fully validated autonomous CCTV attendance or production-ready until the external classroom, security and operational checks above are completed.

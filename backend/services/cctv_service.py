@@ -21,7 +21,7 @@ from ai.vision.temporal import TemporalConfirmation
 from backend.core.database import SessionLocal
 from backend.core.time import now_local
 from backend.models import ClassSession, RecognitionEvent, SessionParticipant
-from backend.services.attendance_service import finalize_session_attendance, mark_attendance
+from backend.services.attendance_service import finalize_session_attendance
 
 logger = logging.getLogger("campuseye.cctv")
 
@@ -41,6 +41,8 @@ class CCTVService:
 
     def start(self, session_id: int, camera_url: str):
         with self._lock:
+            if len(self._workers) >= 4:
+                raise RuntimeError("At most four camera workers may run in one API process")
             if session_id in self._workers:
                 raise RuntimeError("Session camera is already running")
             stop = threading.Event()
@@ -118,7 +120,7 @@ class CCTVService:
                 if not expected_ids:
                     raise RuntimeError("CCTV session cannot run with an empty roster")
 
-            camera = RTSPCamera(camera_url)
+            camera = RTSPCamera(camera_url, reconnect_attempts=0)
             tiled_detector = TiledFaceDetector(
                 self.detector,
                 tile_width=VISION_TILE_WIDTH,
@@ -128,6 +130,9 @@ class CCTVService:
             vision = VisionEngine(tiled_detector, self.encoder)
             temporal = TemporalConfirmation()
             frame_index = 0
+            event_count = 0
+            # Bound forgotten sessions and event growth from repeated track churn.
+            deadline = time.monotonic() + 8 * 60 * 60
             next_detection = 0.0
             track_identities: dict[int, int] = {}
             unknown_tracks: set[int] = set()
@@ -136,6 +141,9 @@ class CCTVService:
             interval_seconds = VISION_DETECTION_INTERVAL_MS / 1000.0
 
             while not stop.is_set():
+                if time.monotonic() >= deadline:
+                    interrupted = True
+                    break
                 try:
                     frame = camera.read()
                     received_frame = True
@@ -163,8 +171,8 @@ class CCTVService:
                         break
                     try:
                         camera.release()
-                        camera = RTSPCamera(camera_url)
-                    except Exception:
+                        camera = RTSPCamera(camera_url, reconnect_attempts=0)
+                    except Exception:  # noqa: BLE001
                         # Avoid printing credentials present in the RTSP URL.
                         logger.warning("CCTV reconnect attempt failed for session %s", session_id)
                     continue
@@ -206,23 +214,22 @@ class CCTVService:
                             unknown_tracks.discard(face.track_id)
                         else:
                             unknown_tracks.add(face.track_id)
+                        if event_count >= 5000:
+                            continue
+                        event_count += 1
                         db.add(RecognitionEvent(
                             session_id=session_id,
                             student_id=student_id,
                             track_id=face.track_id,
                             score=float(score),
-                            confirmed=student_id is not None,
-                            message="Recognized" if student_id is not None else "Unknown or unassigned face",
+                            confirmed=False,
+                            message="Identity candidate; teacher verification required" if student_id is not None else "Unknown, ambiguous or unassigned face",
                         ))
-                        if student_id is not None:
-                            mark_attendance(
-                                db, student_id, session.classroom_id, session_id, commit=False
-                            )
                         dirty = True
                     if dirty:
                         db.commit()
                 frame_index += 1
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             failed = True
             # Do not echo raw backend exceptions containing camera credentials.
             error.append("CCTV worker failed to acquire/process a stable camera stream")
@@ -236,9 +243,8 @@ class CCTVService:
                 with SessionLocal() as db:
                     session = db.get(ClassSession, session_id)
                     if session is not None and session.status == "running":
-                        # Only a fully observed and explicitly terminated session
-                        # can produce automatic absences. Outages retain presence
-                        # evidence but leave other outcomes undetermined.
+                        # Stopping the camera never decides attendance. Every roster
+                        # member remains pending until a teacher reviews evidence.
                         if failed or not received_frame or not stop.is_set():
                             session.status = "failed"
                         elif interrupted or not finalize_requested.is_set():
@@ -250,7 +256,7 @@ class CCTVService:
                             session.status = "stopped"
                         session.ended_at = now_local()
                         db.commit()
-            except Exception:
+            except Exception:  # noqa: BLE001
                 logger.error("Could not finalize CCTV session %s; marking failed", session_id)
                 try:
                     with SessionLocal() as db:
@@ -259,7 +265,7 @@ class CCTVService:
                             session.status = "failed"
                             session.ended_at = now_local()
                             db.commit()
-                except Exception:
+                except Exception:  # noqa: BLE001
                     logger.error("Could not update failed CCTV session %s", session_id)
             finally:
                 with self._lock:

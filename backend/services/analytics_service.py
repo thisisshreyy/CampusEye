@@ -8,7 +8,7 @@ from backend.core.time import today_local
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from backend.models import Attendance, Student
+from backend.models import Attendance, Student, ClassSession
 
 
 def _attendance_dates(records: list[Attendance]) -> set[date]:
@@ -85,7 +85,7 @@ def _build_insights(
         insights.append(f"{late_count} attendance record(s) are marked as late.")
 
     if current_streak >= 3:
-        insights.append(f"The student currently has a {current_streak}-day attendance streak.")
+        insights.append(f"The student currently has a {current_streak}-lecture attendance streak.")
 
     return insights
 
@@ -99,24 +99,34 @@ def get_student_analytics(db: Session, student_id: int) -> dict:
         db.scalars(
             select(Attendance)
             .where(Attendance.student_id == student_id)
-            .order_by(Attendance.attendance_date.asc())
+            .order_by(Attendance.attendance_date.asc(), Attendance.session_id.asc(), Attendance.id.asc())
         ).all()
     )
 
+    # Only reviewed lectures contribute to academic percentages. Demo/day marks,
+    # unresolved lectures, and excused students do not inflate the denominator.
+    reviewed_ids = set(db.scalars(select(ClassSession.id).where(ClassSession.status == "reviewed")))
+    records = [row for row in records if row.session_id in reviewed_ids and row.status in {"present", "absent", "late"}]
     total = len(records)
-    present = sum(1 for r in records if r.status.lower() == "present")
-    absent = total - present
+    present = sum(1 for r in records if r.status.lower() in {"present", "late"})
+    absent = sum(r.status == "absent" for r in records)
     late = sum(1 for r in records if r.status.lower() == "late")
     percentage = round((present / total) * 100, 2) if total else 0.0
 
     recent = records[-10:]
-    recent_present = sum(1 for r in recent if r.status.lower() == "present")
+    recent_present = sum(1 for r in recent if r.status.lower() in {"present", "late"})
     recent_percentage = round((recent_present / len(recent)) * 100, 2) if recent else 0.0
 
-    present_dates = _attendance_dates(records)
-    today = today_local()
-    current_streak = _current_streak(present_dates, today) if present_dates else 0
-    absence_streak = _absence_streak(present_dates, today) if records else 0
+    current_streak = 0
+    absence_streak = 0
+    for record in reversed(records):
+        if record.status not in {"present", "late"}:
+            break
+        current_streak += 1
+    for record in reversed(records):
+        if record.status != "absent":
+            break
+        absence_streak += 1
 
     target_75 = _required_classes(present, total, 0.75)
     target_80 = _required_classes(present, total, 0.80)
@@ -125,7 +135,7 @@ def get_student_analytics(db: Session, student_id: int) -> dict:
     weekday_counts = Counter(
         r.attendance_date.strftime("%A")
         for r in records
-        if r.status.lower() != "present"
+        if r.status.lower() == "absent"
     )
     common_absence_day = weekday_counts.most_common(1)[0][0] if weekday_counts else None
 
@@ -140,7 +150,8 @@ def get_student_analytics(db: Session, student_id: int) -> dict:
         "department": student.department,
         "year": student.year,
         "attendance_percentage": percentage,
-        "risk_level": _risk(percentage),
+        "risk_level": _risk(percentage) if total else "unavailable",
+        "basis": "reviewed lectures; excused and pending excluded",
         "total_records": total,
         "present_count": present,
         "absent_count": absent,
@@ -161,7 +172,7 @@ def get_overview_analytics(db: Session) -> dict:
     records = list(db.scalars(select(Attendance)).all())
 
     student_analytics = [get_student_analytics(db, student.id) for student in students]
-    percentages = [item["attendance_percentage"] for item in student_analytics]
+    percentages = [item["attendance_percentage"] for item in student_analytics if item["total_records"]]
     risk_counts = Counter(item["risk_level"] for item in student_analytics)
 
     today = today_local()
@@ -180,12 +191,13 @@ def get_overview_analytics(db: Session) -> dict:
             "low": risk_counts.get("low", 0),
             "medium": risk_counts.get("medium", 0),
             "high": risk_counts.get("high", 0),
+            "unavailable": risk_counts.get("unavailable", 0),
         },
         "students_at_high_risk": [
             item for item in student_analytics if item["risk_level"] == "high"
         ],
         "students_needing_attention": [
-            item for item in student_analytics if item["risk_level"] != "low"
+            item for item in student_analytics if item["risk_level"] in {"medium", "high"}
         ],
     }
 
@@ -200,11 +212,13 @@ def get_department_analytics(db: Session) -> list[dict]:
 
     result = []
     for department, items in sorted(grouped.items()):
-        percentages = [item["attendance_percentage"] for item in items]
+        percentages = [item["attendance_percentage"] for item in items if item["total_records"]]
         result.append({
             "department": department,
             "student_count": len(items),
-            "average_attendance_percentage": round(sum(percentages) / len(percentages), 2),
+            # A newly enrolled department has no reviewed lectures yet. Keep
+            # its students visible without dividing by an empty history count.
+            "average_attendance_percentage": round(sum(percentages) / len(percentages), 2) if percentages else 0.0,
             "high_risk_students": sum(item["risk_level"] == "high" for item in items),
             "medium_risk_students": sum(item["risk_level"] == "medium" for item in items),
             "low_risk_students": sum(item["risk_level"] == "low" for item in items),
@@ -220,7 +234,7 @@ def get_classroom_analytics(db: Session, classroom_id: int) -> dict:
         .where(ClassSession.classroom_id == classroom_id)
         .order_by(ClassSession.started_at.desc())
     ).all())
-    session_ids = [item.id for item in sessions]
+    session_ids = [item.id for item in sessions if item.status == "reviewed"]
     records = list(db.scalars(
         select(Attendance).where(Attendance.session_id.in_(session_ids))
     ).all()) if session_ids else []
@@ -229,7 +243,7 @@ def get_classroom_analytics(db: Session, classroom_id: int) -> dict:
     return {
         "classroom_id": classroom_id,
         "session_count": len(sessions),
-        "completed_sessions": sum(item.status == "stopped" for item in sessions),
+        "completed_sessions": sum(item.status == "reviewed" for item in sessions),
         "running_sessions": sum(item.status == "running" for item in sessions),
         "present_records": present,
         "absent_records": absent,

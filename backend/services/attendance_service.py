@@ -26,6 +26,7 @@ def get_attendance(
         statement = statement.where(Attendance.session_id == session_id)
     elif classroom_id is not None:
         statement = statement.where(
+            Attendance.session_id.is_(None),
             Attendance.classroom_id == classroom_id,
             Attendance.attendance_date == today_local(),
         )
@@ -60,6 +61,13 @@ def mark_attendance(
         raise ValueError("Recognized student is outside the session's expected roster")
     existing = get_attendance(db, student_id, classroom_id, session_id)
     if existing is not None:
+        if session_id is None:
+            # Serialize with staff corrections and never let a later camera scan
+            # overwrite an explicit present/absent/excused review decision.
+            from backend.models.academic import AttendanceCorrection
+            existing = db.scalar(select(Attendance).where(Attendance.id == existing.id).with_for_update().execution_options(populate_existing=True))
+            if db.scalar(select(AttendanceCorrection.id).where(AttendanceCorrection.attendance_id == existing.id).limit(1)):
+                return existing, False
         if existing.status != "present":
             existing.status = "present"
             db.flush()
@@ -92,7 +100,7 @@ def mark_attendance(
 
 
 def finalize_session_attendance(db: Session, session_id: int):
-    """Create explicit absent records for expected students missing from a session."""
+    """Leave unseen roster members pending until a teacher makes a decision."""
     from backend.models import SessionParticipant
 
     session = db.get(ClassSession, session_id)
@@ -117,7 +125,7 @@ def finalize_session_attendance(db: Session, session_id: int):
                     session_id=session.id,
                     attendance_date=session.started_at.date(),
                     marked_at=now_local(),
-                    status="absent",
+                    status="pending",
                 )
             )
     db.flush()

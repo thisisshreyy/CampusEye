@@ -45,6 +45,8 @@ class AttendanceMarkRequest(BaseModel):
 
 
 class AttendanceRecordResponse(BaseModel):
+    session_id: int | None = None
+    reviewed: bool = False
     id: int
     student_id: int
     roll_no: str

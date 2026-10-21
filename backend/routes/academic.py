@@ -1,0 +1,206 @@
+"""Manage persistent class offerings, enrollments, and the private student portal."""
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, Field, model_validator
+from sqlalchemy import delete, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from backend.auth import CurrentUser, hash_password, require_admin, require_staff, require_user
+from backend.core.database import get_db
+from backend.models import Attendance, Classroom, Student
+from backend.models.academic import CourseSection, SectionEnrollment, UserAccount
+from backend.services.analytics_service import get_student_analytics
+
+router = APIRouter()
+
+
+def section_access(db, section_id, user):
+    """Teachers may operate only the offerings assigned to their account."""
+    section = db.get(CourseSection, section_id)
+    if section is None:
+        raise HTTPException(404, "Course section not found")
+    if user.role != "admin" and section.teacher_username != user.username:
+        raise HTTPException(403, "This section belongs to another teacher")
+    return section
+
+
+class AccountCreate(BaseModel):
+    username: str = Field(min_length=1, max_length=100, pattern=r"^[A-Za-z0-9_.@-]+$")
+    password: str = Field(min_length=12, max_length=200)
+    role: str = Field(pattern="^(teacher|student)$")
+    student_id: int | None = None
+
+
+@router.post("/accounts", dependencies=[Depends(require_admin)])
+def create_account(payload: AccountCreate, db: Session = Depends(get_db)):
+    import os
+
+    if payload.username == os.getenv("ADMIN_USERNAME", "admin"):
+        raise HTTPException(409, "Reserved administrator username")
+    if payload.role == "student" and (
+        not payload.student_id or not db.get(Student, payload.student_id)
+    ):
+        raise HTTPException(422, "Student accounts require a registered student")
+    account = UserAccount(
+        username=payload.username,
+        password_hash=hash_password(payload.password),
+        role=payload.role,
+        student_id=payload.student_id if payload.role == "student" else None,
+    )
+    db.add(account)
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(409, "Username already exists") from exc
+    return {"id": account.id, "username": account.username, "role": account.role}
+
+
+@router.delete("/accounts/{account_id}", dependencies=[Depends(require_admin)])
+def delete_account(account_id: int, db: Session = Depends(get_db)):
+    account = db.get(UserAccount, account_id)
+    if account is None:
+        raise HTTPException(404, "Account not found")
+    db.delete(account)
+    db.commit()
+    return {"deleted": True}
+
+
+class SectionCreate(BaseModel):
+    course: str = Field(min_length=1, max_length=150)
+    section: str = Field(min_length=1, max_length=80)
+    teacher_username: str = Field(min_length=1, max_length=100)
+    classroom_id: int
+    weekdays: list[int] = Field(min_length=1, max_length=7)
+    start_time: str = Field(pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+    end_time: str = Field(pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+    student_ids: list[int] = Field(min_length=1, max_length=2000)
+
+    @model_validator(mode="after")
+    def validate_schedule(self):
+        if self.end_time <= self.start_time or any(day < 0 or day > 6 for day in self.weekdays):
+            raise ValueError("Provide valid weekdays and an end time after the start time")
+        if not self.course.strip() or not self.section.strip():
+            raise ValueError("Course and section are required")
+        return self
+
+
+@router.get("/sections")
+def sections(db: Session = Depends(get_db), user: CurrentUser = Depends(require_staff)):
+    statement = select(CourseSection)
+    if user.role != "admin":
+        statement = statement.where(CourseSection.teacher_username == user.username)
+    return [
+        {
+            "id": item.id,
+            "course": item.course,
+            "section": item.section,
+            "teacher_username": item.teacher_username,
+            "classroom_id": item.classroom_id,
+            "weekdays": item.weekdays,
+            "start_time": item.start_time,
+            "end_time": item.end_time,
+            "student_ids": list(
+                db.scalars(
+                    select(SectionEnrollment.student_id).where(
+                        SectionEnrollment.section_id == item.id
+                    )
+                )
+            ),
+        }
+        for item in db.scalars(statement.order_by(CourseSection.course, CourseSection.section))
+    ]
+
+
+def save_section(payload, db, section=None):
+    if not db.get(Classroom, payload.classroom_id):
+        raise HTTPException(422, "Classroom not found")
+    import os
+
+    teacher = db.scalar(
+        select(UserAccount).where(
+            UserAccount.username == payload.teacher_username, UserAccount.role == "teacher"
+        )
+    )
+    if not teacher and payload.teacher_username != os.getenv("ADMIN_USERNAME", "admin"):
+        raise HTTPException(422, "Provision a teacher account before assigning a section")
+    ids = set(payload.student_ids)
+    if ids != set(db.scalars(select(Student.id).where(Student.id.in_(ids)))):
+        raise HTTPException(422, "Roster contains an unknown student")
+    section = section or CourseSection()
+    for name in ("course", "section", "teacher_username", "classroom_id", "start_time", "end_time"):
+        setattr(section, name, getattr(payload, name))
+    section.weekdays = ",".join(str(day) for day in sorted(set(payload.weekdays)))
+    db.add(section)
+    try:
+        db.flush()
+        db.execute(delete(SectionEnrollment).where(SectionEnrollment.section_id == section.id))
+        db.add_all(
+            [SectionEnrollment(section_id=section.id, student_id=student_id) for student_id in ids]
+        )
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(409, "Course section already exists") from exc
+    return {"id": section.id}
+
+
+@router.post("/sections", dependencies=[Depends(require_admin)])
+def create_section(payload: SectionCreate, db: Session = Depends(get_db)):
+    return save_section(payload, db)
+
+
+@router.put("/sections/{section_id}", dependencies=[Depends(require_admin)])
+def update_section(section_id: int, payload: SectionCreate, db: Session = Depends(get_db)):
+    section = db.get(CourseSection, section_id)
+    if section is None:
+        raise HTTPException(404, "Course section not found")
+    return save_section(payload, db, section)
+
+
+@router.get("/portal")
+def student_portal(db: Session = Depends(get_db), user: CurrentUser = Depends(require_user)):
+    """Return only the authenticated student's attendance and analytics."""
+    if user.role != "student" or user.student_id is None:
+        raise HTTPException(403, "Student account required")
+    records = db.scalars(
+        select(Attendance)
+        .where(Attendance.student_id == user.student_id)
+        .order_by(Attendance.attendance_date.desc())
+    ).all()
+    from backend.models import ClassSession
+    reviewed_ids = set(db.scalars(select(ClassSession.id).where(ClassSession.status == "reviewed")))
+    return {"analytics": get_student_analytics(db, user.student_id),
+            "records": [{"session_id": row.session_id, "date": row.attendance_date,
+                         "status": row.status, "reviewed": row.session_id in reviewed_ids} for row in records]}
+
+
+
+class ConsentUpdate(BaseModel):
+    consent: bool
+
+
+@router.put("/students/{student_id}/consent", dependencies=[Depends(require_admin)])
+def update_consent(
+    student_id: int, payload: ConsentUpdate, request: Request, db: Session = Depends(get_db)
+):
+    """Record documented consent or immediately remove biometric templates on withdrawal."""
+    from backend.models import FaceEmbedding
+    from backend.core.time import now_local
+
+    student = db.get(Student, student_id)
+    if student is None:
+        raise HTTPException(404, "Student not found")
+    student.consent_recorded_at = now_local() if payload.consent else None
+    if not payload.consent:
+        db.execute(delete(FaceEmbedding).where(FaceEmbedding.student_id == student_id))
+    db.commit()
+    request.app.state.recognition_service.load_embeddings(db)
+    return {"student_id": student_id, "consent_recorded_at": student.consent_recorded_at}
+
+
+@router.get("/accounts", dependencies=[Depends(require_admin)])
+def list_accounts(db: Session = Depends(get_db)):
+    return [{"id": item.id, "username": item.username, "role": item.role, "student_id": item.student_id}
+            for item in db.scalars(select(UserAccount).order_by(UserAccount.username))]

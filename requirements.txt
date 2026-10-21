@@ -61,3 +61,5 @@ uvicorn==0.52.0
 virtualenv==21.7.0
 watchfiles==1.2.0
 websockets==16.1.1
+
+cryptography>=44,<47

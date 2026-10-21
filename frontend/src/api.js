@@ -17,24 +17,45 @@ async function request(path, options = {}) {
     throw new Error(
       "Unable to reach CampusEye API. Start the FastAPI backend and check the API configuration."
     );
+  } finally {
+    clearTimeout(timeoutId);
+  }
+  if (response.status === 401 && !path.startsWith("/auth/login")) {
+    sessionStorage.removeItem("campuseye_access_token");
+    window.dispatchEvent(new Event("campuseye-logout"));
   }
 
-  clearTimeout(timeoutId);
+  // API endpoints return JSON. A successful HTML response usually indicates
+  // a proxy redirect or an offline app-shell fallback, not valid application data.
   const contentType = response.headers.get("content-type") || "";
-  const data = contentType.includes("application/json")
-    ? await response.json()
-    : await response.text();
+  if (!contentType.includes("application/json")) {
+    throw new Error(`The API returned an unexpected response for ${path} (HTTP ${response.status}). Check the backend and API proxy connection, then retry.`);
+  }
 
-  if (response.status === 401 && !path.startsWith("/auth/login")) { sessionStorage.removeItem("campuseye_access_token"); window.dispatchEvent(new Event("campuseye-logout")); }
+  let data;
+  try {
+    data = await response.json();
+  } catch {
+    throw new Error(`The API returned invalid JSON for ${path}. Please retry.`);
+  }
 
   if (!response.ok) {
-    throw new Error(
-      typeof data === "object"
-        ? data?.detail || data?.message || `Request failed (${response.status})`
-        : data || `Request failed (${response.status})`
-    );
+    const detail = data?.detail || data?.message;
+    const message = Array.isArray(detail)
+      ? detail.map((item) => item.msg || "Invalid request").join("; ")
+      : typeof detail === "string" ? detail : `Request failed (${response.status})`;
+    throw new Error(message);
   }
 
+  return data;
+}
+
+/** Validate collection responses before React stores or renders their values. */
+async function requestList(path) {
+  const data = await request(path);
+  if (!Array.isArray(data)) {
+    throw new Error(`The API returned an invalid list for ${path}. Please retry or check the backend version.`);
+  }
   return data;
 }
 
@@ -43,25 +64,25 @@ export const api = {
   me: () => request("/auth/me"),
   health: () => request("/health"),
   aiHealth: () => request("/health/ai"),
-  students: () => request("/students"),
-  classrooms: () => request("/classrooms"),
+  students: () => requestList("/students"),
+  classrooms: () => requestList("/classrooms"),
   createClassroom: (payload) => request("/classrooms", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }),
   updateClassroom: (id, payload) => request(`/classrooms/${id}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }),
   deleteClassroom: (id) => request(`/classrooms/${id}`, { method: "DELETE" }),
   analyticsOverview: () => request("/analytics/overview"),
-  departmentAnalytics: () => request("/analytics/departments"),
+  departmentAnalytics: () => requestList("/analytics/departments"),
   classroomAnalytics: (id) => request(`/analytics/classrooms/${id}`),
   sessionAnalytics: (id) => request(`/analytics/sessions/${id}`),
   studentAnalytics: (id) => request(`/analytics/students/${id}`),
   student: (id) => request(`/students/${id}`),
   deleteStudent: (id) => request(`/students/${id}`, { method: "DELETE" }),
-  studentAttendance: (id) => request(`/students/${id}/attendance`),
+  studentAttendance: (id) => requestList(`/students/${id}/attendance`),
   attendance: (params = {}) => {
     const query = new URLSearchParams();
     if (params.date) query.set("attendance_date", params.date);
     if (params.rollNo) query.set("roll_no", params.rollNo);
     const suffix = query.toString() ? `?${query.toString()}` : "";
-    return request(`/attendance${suffix}`);
+    return requestList(`/attendance${suffix}`);
   },
   register: (formData) =>
     request("/students/register", {
@@ -69,7 +90,25 @@ export const api = {
       body: formData,
     }),
   registerMulti: (formData) => request("/students/register/multi", { method: "POST", body: formData }),
-  sessions: () => request("/sessions"),
+  sections: () => requestList("/sections"),
+  cameras: () => requestList("/cameras"),
+  saveSection: (payload, id) => request(`/sections${id ? `/${id}` : ""}`, { method: id ? "PUT" : "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }),
+  saveCamera: (payload, id) => request(`/cameras${id ? `/${id}` : ""}`, { method: id ? "PUT" : "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }),
+  accounts: () => requestList("/accounts"),
+  deleteAccount: (id) => request(`/accounts/${id}`, { method: "DELETE" }),
+  consent: (id, consent) => request(`/students/${id}/consent`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ consent }) }),
+  createAccount: (payload) => request("/accounts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }),
+  portal: async () => {
+    const data = await request("/portal");
+    if (!Array.isArray(data?.records) || !data?.analytics) throw new Error("The API returned invalid student portal data.");
+    return data;
+  },
+  review: (id, studentId, status, reason) => request(`/sessions/${id}/review/${studentId}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ status, reason }) }),
+  approve: (id) => request(`/sessions/${id}/approve`, { method: "POST" }),
+  reviews: (id) => requestList(`/sessions/${id}/reviews`),
+  deviceReviews: () => requestList("/reviews/device"),
+  reviewDevice: (id, status, reason) => request(`/reviews/device/${id}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ status, reason }) }),
+  sessions: () => requestList("/sessions"),
   sessionFrame: async (id) => {
     const token = sessionStorage.getItem("campuseye_access_token");
     const headers = token ? { Authorization: `Bearer ${token}` } : {};
@@ -77,10 +116,14 @@ export const api = {
     if (!response.ok) throw new Error(response.status === 503 ? "Waiting for the first camera frame…" : `Could not load camera frame (${response.status})`);
     return response.blob();
   },
-  startSession: (classroomId, cameraUrl, studentIds) => request("/sessions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ classroom_id: Number(classroomId), camera_url: cameraUrl, student_ids: studentIds.map(Number) }) }),
+  startSession: (classroomId, cameraUrl, studentIds, sectionId, cameraId) => request("/sessions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ classroom_id: Number(classroomId), section_id: Number(sectionId), camera_id: cameraId ? Number(cameraId) : null, camera_url: cameraUrl || null }) }),
   stopSession: (id) => request(`/sessions/${id}/stop`, { method: "POST" }),
-  sessionAttendance: (id) => request(`/sessions/${id}/attendance`),
-  sessionEvents: (id) => request(`/sessions/${id}/events`),
+  sessionAttendance: async (id) => {
+    const data = await request(`/sessions/${id}/attendance`);
+    if (!Array.isArray(data?.records)) throw new Error("The API returned invalid session attendance records.");
+    return data;
+  },
+  sessionEvents: (id) => requestList(`/sessions/${id}/events`),
   recognize: (blob, classroomId) => {
     const formData = new FormData();
     formData.append("file", blob, "attendance.jpg");

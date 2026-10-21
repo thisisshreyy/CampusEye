@@ -20,8 +20,20 @@ def main() -> None:
                 "ALTER TABLE attendance ADD COLUMN session_id INTEGER REFERENCES class_sessions(id) ON DELETE CASCADE"
             ))
 
+    student_columns = {column["name"] for column in inspector.get_columns("students")}
+    if "consent_recorded_at" not in student_columns:
+        with engine.begin() as connection:
+            connection.execute(text("ALTER TABLE students ADD COLUMN consent_recorded_at TIMESTAMP"))
+
+    session_columns = {column["name"] for column in inspector.get_columns("class_sessions")}
+    if "section_id" not in session_columns:
+        with engine.begin() as connection:
+            connection.execute(text("ALTER TABLE class_sessions ADD COLUMN section_id INTEGER REFERENCES course_sections(id)"))
+
     if engine.dialect.name == "postgresql":
         with engine.begin() as connection:
+            connection.execute(text("ALTER TABLE class_sessions ALTER COLUMN camera_url TYPE VARCHAR(4096)"))
+            connection.execute(text("ALTER TABLE cameras ALTER COLUMN rtsp_url TYPE VARCHAR(4096)"))
             connection.execute(text("ALTER TABLE attendance DROP CONSTRAINT IF EXISTS unique_student_attendance"))
             connection.execute(text("ALTER TABLE attendance DROP CONSTRAINT IF EXISTS unique_student_classroom_attendance"))
             connection.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS unique_student_session_attendance ON attendance (student_id, attendance_date, session_id)"))
@@ -60,12 +72,22 @@ def main() -> None:
                     WHERE status = 'running'
                 )
                 UPDATE class_sessions AS session
-                SET status = 'stopped', ended_at = COALESCE(session.ended_at, session.started_at)
+                SET status = 'incomplete', ended_at = COALESCE(session.ended_at, session.started_at)
                 FROM ranked
                 WHERE session.id = ranked.id AND ranked.rn > 1
             """))
             connection.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS unique_running_classroom_session ON class_sessions (classroom_id) WHERE status = 'running'"))
 
+    # Re-encrypt historical URLs with the primary key during deployment/rotation.
+    # Keep the old key in CAMERA_ENCRYPTION_KEYS until this transaction succeeds.
+    from backend.core.database import SessionLocal
+    from backend.services.camera_security import protect_url, reveal_url
+    with SessionLocal() as db:
+        for row in db.query(Camera):
+            row.rtsp_url = protect_url(reveal_url(row.rtsp_url))
+        for row in db.query(ClassSession):
+            row.camera_url = protect_url(reveal_url(row.camera_url))
+        db.commit()
     print("CampusEye database tables are ready.")
 
 

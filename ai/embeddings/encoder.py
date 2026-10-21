@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import threading
+
 from pathlib import Path
 
 import numpy as np
@@ -14,6 +16,7 @@ class FaceEncoder:
     """Generate normalized embeddings from aligned InsightFace detections."""
 
     def __init__(self, providers=None, model_name="buffalo_l"):
+        self._inference_lock = threading.Lock()
         self.providers = providers or ["CPUExecutionProvider"]
         model_path = self._resolve_model_path(model_name)
         self.model = model_zoo.get_model(
@@ -102,7 +105,8 @@ class FaceEncoder:
     def encode(self, face, image) -> np.ndarray:
         """Align one detected face and run the recognition model."""
         aligned = self._align(image, face)
-        embedding = self.model.get_feat(aligned).flatten()
+        with self._inference_lock:
+            embedding = self.model.get_feat(aligned).flatten()
         return self._normalize(embedding)
 
     def encode_batch(self, faces, image) -> list[np.ndarray]:
@@ -111,5 +115,6 @@ class FaceEncoder:
             return []
 
         aligned = [self._align(image, face) for face in faces]
-        embeddings = self.model.get_feat(aligned)
+        with self._inference_lock:
+            embeddings = self.model.get_feat(aligned)
         return [self._normalize(embedding) for embedding in embeddings]

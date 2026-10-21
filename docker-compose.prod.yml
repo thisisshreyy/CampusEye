@@ -1,13 +1,69 @@
+# Standalone production stack: docker compose --env-file .env -f docker-compose.prod.yml up -d --build
 services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-ai_attendance}
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set the database maintenance password}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?Set a separate application database password}
+    volumes:
+      - attendance_db:/var/lib/postgresql/data
+      - ./deploy/init-app-db.sh:/docker-entrypoint-initdb.d/10-app.sh:ro
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d ${POSTGRES_DB:-ai_attendance}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
   backend:
+    image: campuseye-backend:local
+    build: .
+    env_file: .env
     environment:
       APP_ENV: production
-    ports: []
+      DATABASE_URL: postgresql+psycopg://campuseye:${APP_DB_PASSWORD:?Set application password}@db:5432/${POSTGRES_DB:-ai_attendance}
+    volumes:
+      - ./models:/models:ro
     restart: unless-stopped
-  db:
-    ports: []
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+  retention:
+    image: campuseye-backend:local
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://campuseye:${APP_DB_PASSWORD:?Set application password}@db:5432/${POSTGRES_DB:-ai_attendance}
+    command: ["sh", "-c", "while true; do python -m backend.retention || exit 1; sleep 86400; done"]
     restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
   frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
     restart: unless-stopped
-    ports:
-      - "8080:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+  proxy:
+    image: caddy:2-alpine
+    environment:
+      CAMPUS_DOMAIN: ${CAMPUS_DOMAIN:?Set a public DNS name for HTTPS}
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    restart: unless-stopped
+    depends_on: [frontend]
+volumes:
+  attendance_db:
+  caddy_data:
+  caddy_config:

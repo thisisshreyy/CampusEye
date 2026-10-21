@@ -6,6 +6,8 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from backend.auth import CurrentUser, require_staff
+from backend.models.academic import CourseSection
 from backend.core.database import get_db
 from backend.core.time import today_local
 from backend.models import Attendance, Classroom, Student, ClassSession
@@ -69,12 +71,20 @@ def _response(db: Session, room: Classroom) -> ClassroomResponse:
     )
 
 
-@router.get("/", response_model=list[ClassroomResponse])
-def list_classrooms(db: Session = Depends(get_db)):
-    return [_response(db, room) for room in db.scalars(select(Classroom).order_by(Classroom.room_number)).all()]
+@router.get("", response_model=list[ClassroomResponse])
+def list_classrooms(db: Session = Depends(get_db), user: CurrentUser = Depends(require_staff)):
+    statement = select(Classroom)
+    if user.role != "admin":
+        statement = statement.where(Classroom.id.in_(select(CourseSection.classroom_id).where(CourseSection.teacher_username == user.username)))
+    result = [_response(db, room) for room in db.scalars(statement.order_by(Classroom.room_number)).all()]
+    if user.role != "admin":
+        for room in result:
+            room.present_today = 0
+            room.present_students = []
+    return result
 
 
-@router.post("/", response_model=ClassroomResponse)
+@router.post("", response_model=ClassroomResponse)
 def create_classroom(payload: ClassroomCreate, db: Session = Depends(get_db)):
     room_number = payload.room_number.strip()
     if not room_number:

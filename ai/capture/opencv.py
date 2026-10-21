@@ -64,6 +64,19 @@ class RTSPCamera(OpenCVCamera):
         self.reconnect_attempts = reconnect_attempts
         super().__init__(url, backend=backend)
 
+    def _open(self):
+        # FFmpeg open/read deadlines bound unreachable-stream and shutdown waits.
+        # A backend without timeout support fails to open instead of silently
+        # reverting to an unbounded VideoCapture call.
+        capture = cv2.VideoCapture(
+            self.source, self.backend if self.backend is not None else cv2.CAP_FFMPEG,
+            [cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 3000, cv2.CAP_PROP_READ_TIMEOUT_MSEC, 3000],
+        )
+        if not capture.isOpened():
+            capture.release()
+            raise RuntimeError("Could not open camera source within the connection deadline")
+        return capture
+
     def read(self):
         last_error = None
         for attempt in range(self.reconnect_attempts + 1):

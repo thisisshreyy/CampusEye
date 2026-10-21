@@ -30,9 +30,13 @@ from ai.validation.detection_quality import FaceDetectionQualityGate
 from ai.validation.enrollment_quality import validate_enrollment_image
 from backend.core.database import SessionLocal, get_db
 from backend.core.time import now_local
+from starlette.concurrency import run_in_threadpool
 from backend.auth import require_admin, validate_access_token
 from backend.models import ClassSession, Classroom, FaceEmbedding
 from backend.routes.admin import router as admin_router
+from backend.routes.academic import router as academic_router
+from backend.routes.cameras import router as cameras_router
+from backend.routes.reviews import router as reviews_router
 from backend.routes.auth import router as auth_router
 from backend.routes.analytics import router as analytics_router
 from backend.routes.classrooms import router as classrooms_router
@@ -148,10 +152,20 @@ app = FastAPI(
 
 @app.middleware("http")
 async def production_auth(request: Request, call_next):
-    if _production and request.method != "OPTIONS":
+    if request.method != "OPTIONS":
         public = {"/", "/health", "/health/ready", "/health/ai", "/auth/login"}
-        if request.url.path not in public and validate_access_token(request.headers.get("authorization")) is None:
-            return JSONResponse(status_code=401, content={"detail": "Authentication required"})
+        path = request.url.path.rstrip("/") or "/"
+        if path not in public:
+            user = await run_in_threadpool(validate_access_token, request.headers.get("authorization"))
+            if user is None:
+                return JSONResponse(status_code=401, content={"detail": "Authentication required"})
+            if user.role == "student" and path not in {"/portal", "/auth/me"}:
+                return JSONResponse(status_code=403, content={"detail": "Use your private student portal"})
+            if user.role == "teacher":
+                allowed = (path in {"/auth/me", "/sections", "/cameras", "/classrooms", "/sessions"}
+                           and (request.method == "GET" or path == "/sessions")) or path.startswith(("/sessions/", "/reviews/"))
+                if not allowed:
+                    return JSONResponse(status_code=403, content={"detail": "Use your assigned course sessions"})
     response = await call_next(request)
     if _production:
         response.headers["X-Content-Type-Options"] = "nosniff"
@@ -172,6 +186,9 @@ app.include_router(admin_router)
 app.include_router(analytics_router)
 app.include_router(classrooms_router)
 app.include_router(sessions_router)
+app.include_router(academic_router)
+app.include_router(cameras_router)
+app.include_router(reviews_router)
 
 
 @app.get("/")
@@ -215,7 +232,10 @@ async def register_student(
     year: str = Form(...),
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
+    consent: bool = Form(False),
 ):
+    if not consent:
+        raise HTTPException(422, "Document informed biometric consent before processing enrollment images")
     roll_no = roll_no.strip()
     name = name.strip()
     department = department.strip()
@@ -264,6 +284,7 @@ async def register_student(
     try:
         embedding = app.state.encoder.encode(faces[0], image)
         student = create_student(db, roll_no, name, department, year)
+        student.consent_recorded_at = now_local()
         db.add(
             FaceEmbedding(
                 student_id=student.id,
@@ -302,7 +323,10 @@ async def register_student_multi(
     year: str = Form(...),
     files: list[UploadFile] = File(...),
     db: Session = Depends(get_db),
+    consent: bool = Form(False),
 ):
+    if not consent:
+        raise HTTPException(422, "Document informed biometric consent before processing enrollment images")
     values = [roll_no.strip(), name.strip(), department.strip(), year.strip()]
     if not all(values):
         return StudentRegistrationResponse(success=False, roll_no=roll_no.strip() or None, message="All student fields are required")
@@ -332,6 +356,7 @@ async def register_student_multi(
 
         _validate_embedding_diversity(embeddings)
         student = create_student(db, *values)
+        student.consent_recorded_at = now_local()
         for embedding in embeddings:
             db.add(FaceEmbedding(student_id=student.id, embedding=np.asarray(embedding, dtype=np.float32).tobytes(), created_at=now_local()))
         db.commit()
@@ -353,10 +378,14 @@ async def enroll_student_samples(
     student_id: int,
     files: list[UploadFile] = File(...),
     db: Session = Depends(get_db),
+    consent: bool = Form(False),
 ):
+    if not consent:
+        raise HTTPException(422, "Document informed biometric consent before processing enrollment images")
     student = get_student_by_id(db, student_id)
     if student is None:
         raise HTTPException(status_code=404, detail="Student not found")
+    student.consent_recorded_at = now_local()
     if not 3 <= len(files) <= 8:
         raise HTTPException(status_code=422, detail="Provide 3 to 8 enrollment images")
 
@@ -431,9 +460,9 @@ def delete_student(
             "success": True,
             "message": f"Student {student_name} ({student_roll}) was deleted",
         }
-    except Exception:
+    except Exception as exc:
         db.rollback()
-        raise HTTPException(status_code=500, detail="Unable to delete student")
+        raise HTTPException(status_code=500, detail="Unable to delete student") from exc
 
 
 
@@ -447,6 +476,8 @@ def get_student_attendance_history(student_id: int, db: Session = Depends(get_db
     return [
         AttendanceRecordResponse(
             id=record.id,
+            session_id=record.session_id,
+            reviewed=bool(record.session_id and db.get(ClassSession, record.session_id).status == "reviewed"),
             student_id=student.id,
             roll_no=student.roll_no,
             name=student.name,
@@ -468,6 +499,8 @@ def get_attendance(
     return [
         AttendanceRecordResponse(
             id=attendance.id,
+            session_id=attendance.session_id,
+            reviewed=bool(attendance.session_id and db.get(ClassSession, attendance.session_id).status == "reviewed"),
             student_id=student.id,
             roll_no=student.roll_no,
             name=student.name,

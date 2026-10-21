@@ -1,0 +1,19 @@
+services:
+  backend:
+    env_file:
+      - .env
+    ports: !override
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - insightface_cache:/home/campuseye/.insightface
+
+  db:
+    ports: !override
+      - "127.0.0.1:5432:5432"
+
+  frontend:
+    ports: !override
+      - "127.0.0.1:8080:80"
+
+volumes:
+  insightface_cache:

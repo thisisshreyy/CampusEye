@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import threading
+
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -14,6 +16,7 @@ class FaceDetector:
     """Run only the InsightFace detection model on BGR frames."""
 
     def __init__(self, providers=None, det_size=(640, 640), model_path=None):
+        self._inference_lock = threading.Lock()
         self.providers = providers or ["CPUExecutionProvider"]
         self.det_size = det_size
         self.model_path = self._resolve_model_path(model_path)
@@ -51,6 +54,11 @@ class FaceDetector:
         return path
 
     def detect(self, image):
+        """Serialize model access across CCTV, enrollment and demo requests."""
+        with self._inference_lock:
+            return self._detect(image)
+
+    def _detect(self, image):
         if image is None:
             raise ValueError("Image is None")
         if not isinstance(image, np.ndarray):

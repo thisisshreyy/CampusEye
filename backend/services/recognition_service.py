@@ -59,7 +59,7 @@ class RecognitionService:
                 "message": "Student not found in database",
             }
 
-        _, created = mark_attendance(db, student.id, classroom_id)
+        attendance, created = mark_attendance(db, student.id, classroom_id)
 
         return {
             "recognized": True,
@@ -68,7 +68,7 @@ class RecognitionService:
             "name": student.name,
             "score": float(score),
             "attendance_marked": created,
-            "message": "Attendance marked" if created else "Attendance already marked today",
+            "message": "Attendance marked" if created else ("Teacher-reviewed attendance preserved" if attendance.status != "present" else "Attendance already marked today"),
         }
 
 
