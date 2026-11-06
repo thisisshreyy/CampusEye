@@ -1,8 +1,27 @@
 import React, { useEffect, useRef, useState } from "react";
 import { api } from "./api";
+import {
+  DonutChart,
+  BarChart,
+  SessionAttendanceChart,
+  ProgressRing,
+  CriteriaAnalyzer,
+  CollegeTimetableGrid,
+} from "./components/Charts";
+import ThemeSwitcher from "./components/ThemeSwitcher";
+import {
+  CampusAnalyticsPage,
+  CollegeTimetablePage,
+  TeacherDetailModal,
+  StudentDetailModal,
+  TeacherAnalyticsDashboard,
+  StudentWorkspace,
+} from "./components/AnalyticsViews";
 
 const navItems = [
   ["dashboard", "Dashboard", "⌂"],
+  ["analytics", "Campus Analytics", "↗"],
+  ["timetable", "College Timetable", "▦"],
   ["register", "Register Student", "+"],
   ["students", "Students", "☷"],
   ["attendance", "Mark Attendance", "◉"],
@@ -171,6 +190,8 @@ function App() {
               {notice && <span className="notification-badge" />}
             </button>
 
+            <ThemeSwitcher />
+
             <button className="refresh-button" onClick={refreshData} disabled={loading}>
               {loading ? "Refreshing…" : "↻ Refresh"}
             </button>
@@ -235,6 +256,8 @@ function App() {
         )}
 
         {page === "dashboard" && <Dashboard students={students} attendance={attendance} loading={loading} overview={overview} departments={departments} onNavigate={navigate} />}
+        {page === "analytics" && <CampusAnalyticsPage students={students} departments={departments} overview={overview} onNavigate={navigate} />}
+        {page === "timetable" && <CollegeTimetablePage />}
         {page === "attendance" && <AttendancePage classrooms={classrooms} students={students} onReview={() => navigate("review")} onSetupCourses={() => navigate("academic")} onResult={(result) => { setNotice({ type: result.ok ? "success" : "error", text: result.message }); refreshData(); }} />}
         {page === "review" && <TeacherReviewPage onChanged={refreshData} />}
         {page === "classrooms" && <ClassroomsPage classrooms={classrooms} onChanged={refreshData} />}
@@ -291,18 +314,40 @@ function Dashboard({ students, attendance, loading, overview, departments, onNav
 
     <section className="content-grid">
       <div className="panel quick-panel">
-        <span className="eyebrow">ATTENDANCE</span>
-        <h3>Attendance overview</h3>
-        <div className="quick-item"><b>{overview?.risk_distribution?.high ?? 0}</b><span><strong>Students needing attention</strong> based on attendance records.</span></div>
-        <div className="quick-item"><b>{overview?.risk_distribution?.medium ?? 0}</b><span><strong>Students to keep an eye on</strong> based on recent attendance.</span></div>
-        <div className="quick-item"><b>{overview?.average_attendance_percentage ?? 0}%</b><span><strong>Average attendance</strong> across registered students.</span></div>
+        <span className="eyebrow">ATTENDANCE DISTRIBUTION</span>
+        <h3>Risk & Compliance Breakdown</h3>
+        <DonutChart
+          size={160}
+          strokeWidth={20}
+          centerValue={`${overview?.average_attendance_percentage ?? 0}%`}
+          centerLabel="Average"
+          data={[
+            { label: "Healthy (≥85%)", value: overview?.risk_distribution?.low ?? 0, color: "#22c55e" },
+            { label: "Medium (75-84%)", value: overview?.risk_distribution?.medium ?? 0, color: "#f59e0b" },
+            { label: "High Risk (<75%)", value: overview?.risk_distribution?.high ?? 0, color: "#ef4444" },
+          ]}
+        />
+        <div style={{ marginTop: 14 }}>
+          <button className="secondary-button" style={{ width: "100%" }} onClick={() => onNavigate("analytics")}>
+            View Full Campus Analytics →
+          </button>
+        </div>
       </div>
       <div className="panel quick-panel">
         <span className="eyebrow">DEPARTMENT ANALYTICS</span>
-        <h3>Attendance by department</h3>
+        <h3>Attendance by Department</h3>
         {departments.length === 0
           ? <EmptyState text="Department analytics will appear after students are registered." />
-          : departments.map((d) => <div className="quick-item" key={d.department}><b>{d.average_attendance_percentage}%</b><span><strong>{d.department}</strong> · {d.student_count} students · {d.high_risk_students} high risk</span></div>)}
+          : <BarChart
+              height={160}
+              unit="%"
+              data={departments.map((d) => ({
+                label: d.department,
+                sublabel: `${d.student_count} students`,
+                value: d.average_attendance_percentage,
+                max: 100,
+              }))}
+            />}
       </div>
     </section>
   </>;
@@ -668,14 +713,25 @@ function AttendancePage({ onResult, classrooms, onSetupCourses, onReview }) {
   const [cctvFrame, setCctvFrame] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [liveFaces, setLiveFaces] = useState([]);
+  const [photoFile, setPhotoFile] = useState(null);
+  const [photoPreview, setPhotoPreview] = useState("");
+  const [photoResults, setPhotoResults] = useState(null);
+  const [photoScanning, setPhotoScanning] = useState(false);
+  const [showMatrix, setShowMatrix] = useState(false);
+  const [localRooms, setLocalRooms] = useState([]);
   const videoRef = useRef(null);
+  const overlayCanvasRef = useRef(null);
+  const photoCanvasRef = useRef(null);
+  const captureCanvasRef = useRef(null);
   const streamRef = useRef(null);
   const endingRef = useRef(false);
   const deadlineRef = useRef(null);
   const running = session?.status === "running";
-  const room = classrooms.find((item) => String(item.id) === String(classroomId));
+  const activeClassrooms = localRooms.length ? localRooms : classrooms;
+  const room = activeClassrooms.find((item) => String(item.id) === String(classroomId));
+  const section = sections.find((item) => String(item.id) === String(sectionId));
   const roomSections = sections.filter((item) => String(item.classroom_id) === String(classroomId));
-  const section = roomSections.find((item) => String(item.id) === String(sectionId));
   const roomCameras = cameras.filter((item) => item.enabled && String(item.classroom_id) === String(classroomId));
   const present = records.filter((item) => ["present", "late"].includes(item.status));
 
@@ -684,13 +740,19 @@ function AttendancePage({ onResult, classrooms, onSetupCourses, onReview }) {
     streamRef.current = null;
     if (videoRef.current) videoRef.current.srcObject = null;
     setCameraActive(false);
+    setLiveFaces([]);
+    if (overlayCanvasRef.current) {
+      const ctx = overlayCanvasRef.current.getContext("2d");
+      ctx?.clearRect(0, 0, overlayCanvasRef.current.width, overlayCanvasRef.current.height);
+    }
   };
   useEffect(() => () => closeCamera(), []);
   useEffect(() => {
     let active = true;
-    Promise.all([api.sections(), api.cameras(), api.sessions()]).then(([saved, registered, lectures]) => {
+    Promise.all([api.sections(), api.cameras(), api.sessions(), api.classrooms()]).then(([saved, registered, lectures, roomsList]) => {
       if (!active) return;
       setSections(saved); setCameras(registered);
+      if (Array.isArray(roomsList) && roomsList.length > 0) setLocalRooms(roomsList);
       const current = lectures.find((item) => item.status === "running");
       if (current) {
         setSession(current); setClassroomId(String(current.classroom_id)); setSectionId(String(current.section_id)); setMode(current.source === "device" ? "device" : "cctv");
@@ -706,13 +768,30 @@ function AttendancePage({ onResult, classrooms, onSetupCourses, onReview }) {
     if (!running) { setSession(null); setRecords([]); }
     const saved = sections.find((item) => String(item.id) === String(value));
     if (saved) {
+      if (saved.classroom_id && String(saved.classroom_id) !== String(classroomId)) {
+        setClassroomId(String(saved.classroom_id));
+      }
       const minutes = (time) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3, 5));
       setDuration(Math.max(1, Math.min(480, minutes(saved.end_time) - minutes(saved.start_time))));
     }
   };
+
+  const chooseClassroom = (value) => {
+    setClassroomId(value);
+    if (!running) { setSession(null); setRecords([]); }
+    if (value) {
+      const inRoom = sections.filter((item) => String(item.classroom_id) === String(value));
+      if (inRoom.length > 0 && (!sectionId || !inRoom.some((s) => String(s.id) === String(sectionId)))) {
+        chooseSection(String(inRoom[0].id));
+      }
+    }
+  };
+
   useEffect(() => {
-    const matching = sections.filter((item) => String(item.classroom_id) === String(classroomId));
-    if (!sectionId && matching.length === 1) chooseSection(String(matching[0].id));
+    if (classroomId && !sectionId) {
+      const matching = sections.filter((item) => String(item.classroom_id) === String(classroomId));
+      if (matching.length === 1) chooseSection(String(matching[0].id));
+    }
   }, [classroomId, sections, sectionId]);
 
   useEffect(() => {
@@ -768,32 +847,88 @@ function AttendancePage({ onResult, classrooms, onSetupCourses, onReview }) {
     return () => { active = false; clearInterval(timer); if (url) URL.revokeObjectURL(url); };
   }, [session?.id, session?.source, session?.worker_running]);
 
+  const drawLiveOverlay = (faces, origW, origH) => {
+    const video = videoRef.current;
+    const canvas = overlayCanvasRef.current;
+    if (!video || !canvas) return;
+    const rect = video.getBoundingClientRect();
+    if (canvas.width !== Math.round(rect.width) || canvas.height !== Math.round(rect.height)) {
+      canvas.width = Math.round(rect.width);
+      canvas.height = Math.round(rect.height);
+    }
+    const ctx = canvas.getContext("2d");
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    if (!faces || !faces.length) return;
+    const scaleX = canvas.width / origW;
+    const scaleY = canvas.height / origH;
+
+    faces.forEach((face) => {
+      const [x1, y1, x2, y2] = face.bbox;
+      // Mirror horizontally because video has scaleX(-1)
+      const bx = (origW - x2) * scaleX;
+      const by = y1 * scaleY;
+      const bw = (x2 - x1) * scaleX;
+      const bh = (y2 - y1) * scaleY;
+      const isRec = face.recognized;
+
+      ctx.lineWidth = 2.5;
+      ctx.strokeStyle = isRec ? "#10b981" : "#f59e0b";
+      ctx.strokeRect(bx, by, bw, bh);
+
+      const label = isRec ? `${face.name || "Student"} (${face.roll_no || ""})` : "Face Detected";
+      ctx.font = "bold 11px system-ui, sans-serif";
+      const tw = ctx.measureText(label).width;
+      const pillW = tw + 12;
+      const pillH = 19;
+      const pillY = Math.max(3, by - pillH - 3);
+
+      ctx.fillStyle = isRec ? "rgba(16, 185, 129, 0.95)" : "rgba(245, 158, 11, 0.95)";
+      if (ctx.roundRect) {
+        ctx.beginPath();
+        ctx.roundRect(bx, pillY, pillW, pillH, 4);
+        ctx.fill();
+      } else {
+        ctx.fillRect(bx, pillY, pillW, pillH);
+      }
+
+      ctx.fillStyle = "#ffffff";
+      ctx.fillText(label, bx + 6, pillY + 13);
+    });
+  };
+
   useEffect(() => {
     if (!cameraActive || session?.source !== "device" || session?.status !== "running") return;
     let cancelled = false; let timer;
-    // Schedule the next capture only after the previous upload finishes. Slow
-    // inference cannot build a queue of overlapping or out-of-date frames.
+    if (!captureCanvasRef.current && typeof document !== "undefined") {
+      captureCanvasRef.current = document.createElement("canvas");
+    }
     const scan = async () => {
       try {
         if (endingRef.current || Date.now() >= deadlineRef.current) return;
         const video = videoRef.current;
         if (!video || video.readyState < 2 || !video.videoWidth) return;
-        const canvas = document.createElement("canvas");
-        canvas.width = Math.min(video.videoWidth, 1280);
-        canvas.height = Math.round(video.videoHeight * canvas.width / video.videoWidth);
-        canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
-        const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.82));
+        const canvas = captureCanvasRef.current || document.createElement("canvas");
+        const targetWidth = Math.min(video.videoWidth, 640);
+        canvas.width = targetWidth;
+        canvas.height = Math.round(video.videoHeight * targetWidth / video.videoWidth);
+        const ctx = canvas.getContext("2d", { willReadFrequently: false });
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.70));
         if (cancelled || !blob) return;
         const result = await api.uploadLectureFrame(session.id, blob);
         if (cancelled) return;
         setError("");
+        if (Array.isArray(result?.detected_faces)) {
+          setLiveFaces(result.detected_faces);
+          drawLiveOverlay(result.detected_faces, canvas.width, canvas.height);
+        }
         if (result.status !== "running") {
           setSession((current) => ({ ...current, status: result.status })); closeCamera();
         }
       } catch (err) {
         if (!cancelled && Date.now() < deadlineRef.current && !endingRef.current) setError("Camera upload interrupted: " + err.message);
       } finally {
-        if (!cancelled) timer = setTimeout(scan, 1000);
+        if (!cancelled && !endingRef.current && Date.now() < deadlineRef.current) timer = setTimeout(scan, 90);
       }
     };
     scan();
@@ -830,7 +965,7 @@ function AttendancePage({ onResult, classrooms, onSetupCourses, onReview }) {
         });
         const lecture = running && session.source === "device" ? session : await api.startDeviceLecture(classroomId, sectionId, duration);
         setSession(lecture); setCameraActive(true); setRecords([]);
-        onResult({ ok: true, message: "Lecture camera started. Students are detected automatically until the timer ends." });
+        onResult({ ok: true, message: "Lecture camera started. Multi-face detection is active." });
       } else {
         if (!cameraId) throw new Error("Select a registered CCTV camera.");
         setSession(await api.startSession(classroomId, "", section.student_ids, sectionId, cameraId)); setRecords([]);
@@ -850,22 +985,362 @@ function AttendancePage({ onResult, classrooms, onSetupCourses, onReview }) {
     finally { endingRef.current = false; setBusy(false); }
   };
   const switchMode = (value) => { closeCamera(); setMode(value); setError(""); };
+
+  const handlePhotoSelect = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setPhotoFile(file);
+    setPhotoResults(null);
+    setError("");
+    const url = URL.createObjectURL(file);
+    setPhotoPreview(url);
+  };
+
+  const drawPhotoBoxes = (results, imgEl) => {
+    const canvas = photoCanvasRef.current;
+    if (!imgEl || !canvas) return;
+    const cw = imgEl.clientWidth || 600;
+    const ch = imgEl.clientHeight || 400;
+    canvas.width = cw;
+    canvas.height = ch;
+    const ctx = canvas.getContext("2d");
+    ctx.clearRect(0, 0, cw, ch);
+    const nw = imgEl.naturalWidth || cw;
+    const nh = imgEl.naturalHeight || ch;
+    const scaleX = cw / nw;
+    const scaleY = ch / nh;
+
+    results.forEach((r) => {
+      if (!r.bbox) return;
+      const [x1, y1, x2, y2] = r.bbox;
+      const bx = x1 * scaleX;
+      const by = y1 * scaleY;
+      const bw = (x2 - x1) * scaleX;
+      const bh = (y2 - y1) * scaleY;
+      const isRec = r.recognized;
+
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = isRec ? "#10b981" : "#f59e0b";
+      ctx.strokeRect(bx, by, bw, bh);
+
+      const label = isRec ? `${r.name || "Student"} (${r.roll_no || ""})` : "Face Detected";
+      const fontSize = Math.max(12, Math.round(cw / 50));
+      ctx.font = `bold ${fontSize}px system-ui, sans-serif`;
+      const tw = ctx.measureText(label).width;
+      const pillW = tw + 14;
+      const pillH = fontSize + 10;
+      const pillY = Math.max(2, by - pillH - 2);
+
+      ctx.fillStyle = isRec ? "rgba(16, 185, 129, 0.95)" : "rgba(245, 158, 11, 0.95)";
+      if (ctx.roundRect) {
+        ctx.beginPath();
+        ctx.roundRect(bx, pillY, pillW, pillH, 4);
+        ctx.fill();
+      } else {
+        ctx.fillRect(bx, pillY, pillW, pillH);
+      }
+      ctx.fillStyle = "#ffffff";
+      ctx.fillText(label, bx + 7, pillY + fontSize);
+    });
+  };
+
+  const scanPhoto = async () => {
+    if (!photoFile) { setError("Please choose a photo to scan."); return; }
+    setPhotoScanning(true); setError("");
+    try {
+      const res = await api.recognize(photoFile, classroomId, sectionId);
+      setPhotoResults(res);
+      const img = document.getElementById("photo-preview-image");
+      if (img && Array.isArray(res?.results)) {
+        drawPhotoBoxes(res.results, img);
+      }
+      if (res.recognized_count > 0) {
+        onResult({ ok: true, message: `Multi-face scan: ${res.detected_count} face(s) detected, ${res.recognized_count} marked present!` });
+      } else if (res.detected_count > 0) {
+        onResult({ ok: true, message: `Multi-face scan: ${res.detected_count} face(s) detected. None in registered gallery.` });
+      } else {
+        setError(res.message || "No faces found in photo.");
+      }
+    } catch (err) {
+      setError(err.message || "Photo recognition failed.");
+    } finally {
+      setPhotoScanning(false);
+    }
+  };
+
   return <section className="attendance-layout"><div className="camera-panel panel">
     <div className="camera-header"><div><span className="eyebrow">LECTURE ATTENDANCE</span><h3>Automatic attendance station</h3></div><span className={"live-indicator " + (cameraActive || session?.worker_running ? "on" : "")}><i />{running ? "Lecture running" : "Lecture idle"}</span></div>
-    <Field label="Classroom" value={classroomId} disabled={busy || running} onChange={(value) => { setClassroomId(value); setSectionId(""); setCameraId(""); setRecords([]); setSession(null); }} required><option value="">Choose classroom</option>{classrooms.map((item) => <option key={item.id} value={item.id}>Room {item.room_number}</option>)}</Field>
-    <Field label="Course section" value={sectionId} disabled={busy || running} onChange={chooseSection} required><option value="">Choose course</option>{roomSections.map((item) => <option key={item.id} value={item.id}>{item.course} · {item.section} · {item.start_time}–{item.end_time}</option>)}</Field>
+    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8, marginTop: 4 }}>
+      <span style={{ fontSize: "12px", color: "var(--muted)" }}>
+        Select college classroom & course offering directly below:
+      </span>
+      <button
+        type="button"
+        className="secondary-button"
+        style={{ fontSize: "11px", padding: "4px 8px" }}
+        onClick={() => setShowMatrix(!showMatrix)}
+      >
+        {showMatrix ? "Hide Timetable Matrix" : "🏫 View Classroom Timetable Matrix"}
+      </button>
+    </div>
+
+    {showMatrix && (
+      <div className="timetable-matrix-panel" style={{
+        background: "var(--surface)",
+        border: "1px solid var(--border)",
+        borderRadius: "8px",
+        padding: "14px",
+        marginBottom: "14px",
+        maxHeight: "340px",
+        overflowY: "auto",
+        boxShadow: "0 4px 12px rgba(0,0,0,0.06)"
+      }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+          <strong style={{ fontSize: "13px" }}>🏛️ College Classroom & Timetable Matrix (GHRCEM Sem-VII)</strong>
+          <span style={{ fontSize: "11px", color: "var(--muted)" }}>Click any offering to select</span>
+        </div>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))", gap: "8px" }}>
+          {activeClassrooms.map((c) => {
+            const cSections = sections.filter(s => String(s.classroom_id) === String(c.id));
+            const isSelected = String(c.id) === String(classroomId);
+            return (
+              <div
+                key={c.id}
+                style={{
+                  border: isSelected ? "2px solid #2563eb" : "1px solid var(--border)",
+                  borderRadius: "6px",
+                  padding: "8px 10px",
+                  background: isSelected ? "rgba(37, 99, 235, 0.05)" : "var(--background)",
+                  fontSize: "12px"
+                }}
+              >
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
+                  <strong>Room {c.room_number}</strong>
+                  <span className="count-badge" style={{ fontSize: "10px", background: c.room_type?.includes("Lab") ? "#8b5cf6" : "#2563eb", color: "#fff" }}>
+                    {c.category || c.classification || "Classroom"}
+                  </span>
+                </div>
+                <div style={{ color: "var(--muted)", fontSize: "11px", marginBottom: 6 }}>
+                  {c.floor || "College Campus"} · {c.classification}
+                </div>
+                {cSections.length > 0 ? (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+                    {cSections.map(s => (
+                      <button
+                        key={s.id}
+                        type="button"
+                        style={{
+                          textAlign: "left",
+                          padding: "3px 6px",
+                          borderRadius: "4px",
+                          background: String(s.id) === String(sectionId) ? "#2563eb" : "rgba(0,0,0,0.03)",
+                          color: String(s.id) === String(sectionId) ? "#fff" : "inherit",
+                          border: "1px solid rgba(0,0,0,0.06)",
+                          fontSize: "11px",
+                          cursor: "pointer",
+                        }}
+                        onClick={() => {
+                          setClassroomId(String(c.id));
+                          chooseSection(String(s.id));
+                          setShowMatrix(false);
+                        }}
+                      >
+                        ▸ {s.course} {s.teacher_code ? `(${s.teacher_code})` : ""} — {s.teacher_name || s.teacher_username}
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    style={{ fontSize: "11px", padding: "2px 6px", cursor: "pointer" }}
+                    onClick={() => { setClassroomId(String(c.id)); setShowMatrix(false); }}
+                  >
+                    Select Room {c.room_number}
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    )}
+
+    <Field
+      label="Classroom"
+      value={classroomId}
+      disabled={busy || running}
+      onChange={chooseClassroom}
+      required
+    >
+      <option value="">Choose classroom ({activeClassrooms.length} available)</option>
+      {activeClassrooms.map((item) => (
+        <option key={item.id} value={item.id}>
+          {item.display_label || `Room ${item.room_number} — ${item.classification || ""}`}
+        </option>
+      ))}
+    </Field>
+
+    <Field
+      label="Course section"
+      value={sectionId}
+      disabled={busy || running}
+      onChange={chooseSection}
+      required
+    >
+      <option value="">Choose course</option>
+      {classroomId ? (
+        <>
+          <optgroup label={`Scheduled Lectures in Room ${room?.room_number || ""}`}>
+            {sections
+              .filter((item) => String(item.classroom_id) === String(classroomId))
+              .map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.display_label || `${item.course} · ${item.section} · ${item.start_time}–${item.end_time}`}
+                </option>
+              ))}
+          </optgroup>
+          <optgroup label="All Other College Timetable Offerings">
+            {sections
+              .filter((item) => String(item.classroom_id) !== String(classroomId))
+              .map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.display_label || `${item.course} · ${item.section} · ${item.start_time}–${item.end_time}`}
+                </option>
+              ))}
+          </optgroup>
+        </>
+      ) : (
+        sections.map((item) => (
+          <option key={item.id} value={item.id}>
+            {item.display_label || `${item.course} · ${item.section} · ${item.start_time}–${item.end_time}`}
+          </option>
+        ))
+      )}
+    </Field>
+
+    {room && (
+      <div style={{
+        background: "rgba(37, 99, 235, 0.05)",
+        border: "1px solid rgba(37, 99, 235, 0.2)",
+        borderRadius: "8px",
+        padding: "10px 14px",
+        margin: "8px 0 12px 0",
+        fontSize: "12px"
+      }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
+          <strong style={{ color: "#1d4ed8" }}>
+            🏛️ Room {room.room_number} — {room.classification || "Classroom"} ({room.floor || "Campus"})
+          </strong>
+          <span className="count-badge" style={{ background: room.room_type?.includes("Lab") ? "#8b5cf6" : "#2563eb", color: "#fff", fontSize: "10px" }}>
+            {room.category || room.room_type || "Theory"}
+          </span>
+        </div>
+        {room.lectures_summary && (
+          <div style={{ color: "var(--muted)", fontSize: "11px", marginBottom: section ? 4 : 0 }}>
+            {room.lectures_summary}
+          </div>
+        )}
+        {section && (
+          <div style={{ marginTop: 4, paddingTop: 4, borderTop: "1px dashed rgba(37, 99, 235, 0.2)", display: "flex", gap: 12, flexWrap: "wrap", color: "var(--strong)" }}>
+            <span><strong>Faculty:</strong> {section.teacher_name || section.teacher_username} {section.teacher_code ? `(${section.teacher_code})` : ""}</span>
+            <span><strong>Time:</strong> {section.start_time}–{section.end_time}</span>
+            <span><strong>Roster:</strong> {section.student_ids.length} Enrolled</span>
+          </div>
+        )}
+      </div>
+    )}
+
     <p>{section?.student_ids.length || 0} enrolled students. Only this saved roster can receive attendance.</p>
     {!roomSections.length && <p>Set up a course and enroll students before starting a lecture. {onSetupCourses && <button type="button" className="secondary-button" onClick={onSetupCourses}>Open Courses &amp; Cameras</button>}</p>}
-    <div className="attendance-mode-tabs"><button type="button" disabled={busy || running} className={mode === "device" ? "active" : ""} onClick={() => switchMode("device")}>Integrated / device camera</button><button type="button" disabled={busy || running} className={mode === "cctv" ? "active" : ""} onClick={() => switchMode("cctv")}>CCTV camera</button></div>
+    <div className="attendance-mode-tabs">
+      <button type="button" disabled={busy || running} className={mode === "device" ? "active" : ""} onClick={() => switchMode("device")}>Integrated / device camera</button>
+      <button type="button" disabled={busy || running} className={mode === "photo" ? "active" : ""} onClick={() => switchMode("photo")}>📸 Multi-face photo upload</button>
+      <button type="button" disabled={busy || running} className={mode === "cctv" ? "active" : ""} onClick={() => switchMode("cctv")}>CCTV camera</button>
+    </div>
     {mode === "device" ? <>
       <div className="field-grid"><Field label="Camera source" value={deviceId} disabled={busy || running} onChange={setDeviceId}><option value="">Default device camera</option>{devices.map((item, index) => <option key={item.deviceId || index} value={item.deviceId}>{item.label || `Camera ${index + 1}`}</option>)}</Field><Field label="Lecture duration (minutes)" type="number" value={duration} disabled={busy || running} onChange={setDuration} required /></div>
       <button type="button" className="secondary-button" disabled={busy || running} onClick={refreshDevices}>Refresh camera list</button>
-      <p>Press Start lecture once. Keep this page open; the camera scans automatically and the server ends the lecture when the timer expires.</p>
-      <div className="device-camera-frame"><video ref={videoRef} autoPlay playsInline muted /><div className="device-camera-overlay"><span>{cameraActive ? "LIVE" : "CAMERA OFF"}</span><small>{cameraActive ? "Automatic detection active" : "Start or resume the lecture to open the camera"}</small></div></div>
+      <p>Press Start lecture once. Keep this page open; multi-face detection continuously identifies all students in frame.</p>
+      <div className="device-camera-frame" style={{ position: "relative" }}>
+        <video ref={videoRef} autoPlay playsInline muted />
+        <canvas ref={overlayCanvasRef} style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%", pointerEvents: "none" }} />
+        <div className="device-camera-overlay">
+          <span>{cameraActive ? "LIVE" : "CAMERA OFF"}</span>
+          <small>{cameraActive ? (liveFaces.length > 0 ? `👥 ${liveFaces.length} face${liveFaces.length > 1 ? "s" : ""} detected` : "Multi-face scanner active…") : "Start or resume the lecture to open the camera"}</small>
+        </div>
+      </div>
+      {cameraActive && liveFaces.length > 0 && (
+        <div className="device-results" style={{ marginTop: 12 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+            <strong style={{ fontSize: 13, color: "var(--strong)" }}>Live Faces in View ({liveFaces.length})</strong>
+            <span className="count-badge" style={{ background: "#22c55e", color: "#fff" }}>
+              {liveFaces.filter(f => f.recognized).length} Recognized
+            </span>
+          </div>
+          {liveFaces.map((face, idx) => (
+            <div key={idx} className="device-result">
+              <span className={"result-dot " + (face.recognized ? "recognized" : "unknown")} />
+              <div>
+                <strong>{face.recognized ? face.name : "Face Detected"}</strong>
+                <small>{face.recognized ? `Roll: ${face.roll_no} · Confidence: ${(face.score * 100).toFixed(0)}%` : "Not enrolled in roster or unknown face"}</small>
+              </div>
+              <em>{face.recognized ? "✓ Present" : "Active"}</em>
+            </div>
+          ))}
+        </div>
+      )}
       {running && <p role="status">{remaining === null ? "Checking lecture timer…" : `${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, "0")} remaining`} · {present.length} students present</p>}
-    </> : <><Field label="Registered CCTV camera" value={cameraId} disabled={busy || running} onChange={setCameraId}><option value="">Choose camera</option>{roomCameras.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</Field><div className="camera-frame">{cctvFrame ? <img className="cctv-live-frame" src={cctvFrame} alt="Live CCTV preview" /> : <div className="camera-placeholder">Start a registered CCTV camera to preview the lecture.</div>}</div></>}
+    </> : mode === "photo" ? (
+      <div className="photo-attendance-panel" style={{ marginTop: 12 }}>
+        <p style={{ color: "var(--muted)", fontSize: 12, marginBottom: 12 }}>
+          Upload a group photo or classroom picture to detect multiple faces and mark attendance for all recognized students simultaneously.
+        </p>
+        <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", marginBottom: 14 }}>
+          <input type="file" accept="image/*" id="photo-upload-input" onChange={handlePhotoSelect} style={{ display: "none" }} />
+          <label htmlFor="photo-upload-input" className="secondary-button" style={{ cursor: "pointer", display: "inline-block" }}>
+            📁 Choose Classroom Photo
+          </label>
+          {photoFile && <span style={{ fontSize: 12, color: "var(--strong)" }}>{photoFile.name} ({(photoFile.size / 1024).toFixed(0)} KB)</span>}
+          {photoFile && (
+            <button type="button" className="primary-button" disabled={photoScanning} onClick={scanPhoto}>
+              {photoScanning ? "Detecting Faces…" : "Detect & Mark Attendance"}
+            </button>
+          )}
+        </div>
+
+        {photoPreview && (
+          <div style={{ position: "relative", maxWidth: 640, borderRadius: 10, overflow: "hidden", border: "1px solid var(--line)", background: "#0a0a0a", marginBottom: 14 }}>
+            <img id="photo-preview-image" src={photoPreview} alt="Attendance photo" onLoad={() => { if (photoResults?.results) drawPhotoBoxes(photoResults.results, document.getElementById("photo-preview-image")); }} style={{ width: "100%", display: "block" }} />
+            <canvas ref={photoCanvasRef} style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%", pointerEvents: "none" }} />
+          </div>
+        )}
+
+        {photoResults && (
+          <div className="device-results" style={{ marginTop: 12 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+              <strong style={{ fontSize: 13, color: "var(--strong)" }}>
+                Multi-Face Detection Results ({photoResults.detected_count || 0} Faces Detected)
+              </strong>
+              <span className="count-badge" style={{ background: "#22c55e", color: "#fff" }}>
+                {photoResults.recognized_count || 0} Recognized
+              </span>
+            </div>
+            {photoResults.results?.map((item, idx) => (
+              <div key={idx} className="device-result">
+                <span className={"result-dot " + (item.recognized ? "recognized" : "unknown")} />
+                <div>
+                  <strong>{item.recognized ? item.name : "Unrecognized / Unknown Face"}</strong>
+                  <small>{item.recognized ? `Roll: ${item.roll_no} · ${item.message}` : item.message || "Face not registered"}</small>
+                </div>
+                <em>{item.recognized ? "✓ Present Marked" : "Unknown"}</em>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    ) : <><Field label="Registered CCTV camera" value={cameraId} disabled={busy || running} onChange={setCameraId}><option value="">Choose camera</option>{roomCameras.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</Field><div className="camera-frame">{cctvFrame ? <img className="cctv-live-frame" src={cctvFrame} alt="Live CCTV preview" /> : <div className="camera-placeholder">Start a registered CCTV camera to preview the lecture.</div>}</div></>}
     {error && <p role="alert" className="inline-error">{error}</p>}
-    <div className="camera-actions">{(!running || (mode === "device" && !cameraActive)) && <button type="button" className="primary-button" disabled={busy || !section || !section.student_ids.length} onClick={startLecture}>{busy ? "Starting…" : running ? "Resume lecture camera" : "Start lecture"}</button>}{running && <button type="button" className="secondary-button" disabled={busy} onClick={endLecture}>{busy ? "Ending…" : "End lecture early"}</button>}<button type="button" className="secondary-button" disabled={busy || (running && session?.source === "device")} onClick={onReview}>Review absences</button></div>
+    <div className="camera-actions">{mode !== "photo" && (!running || (mode === "device" && !cameraActive)) && <button type="button" className="primary-button" disabled={busy || !section || !section.student_ids.length} onClick={startLecture}>{busy ? "Starting…" : running ? "Resume lecture camera" : "Start lecture"}</button>}{running && <button type="button" className="secondary-button" disabled={busy} onClick={endLecture}>{busy ? "Ending…" : "End lecture early"}</button>}<button type="button" className="secondary-button" disabled={busy || (running && session?.source === "device")} onClick={onReview}>Review absences</button></div>
     {session && !running && <p role="status">Lecture #{session.id}: {session.status}. {session.status === "completed" ? "Attendance is finalized automatically." : "Incomplete captures do not assign automatic absences."}</p>}
   </div><aside className="panel station-info"><span className="eyebrow">CURRENT LECTURE</span><h3>{room ? `Room ${room.room_number}` : "Choose a classroom"}</h3><p>{section ? `${section.course} · ${section.section}` : "Choose a saved course section"}</p><div className="quick-item"><b>{present.length}</b><span>students present in this lecture</span></div>{present.map((item) => <div className="quick-item" key={item.student_id}><b>✓</b><span><strong>{item.name}</strong> · {item.roll_no}</span></div>)}{session?.status === "completed" && <p>{records.filter((item) => item.status === "absent").length} absent · {records.filter((item) => item.status === "excused").length} excused</p>}</aside></section>;
 }
@@ -897,16 +1372,13 @@ function StudentsPage({ students, attendance, onChanged }) {
   };
   return <section className="panel"><div className="panel-heading"><div><span className="eyebrow">CAMPUS DIRECTORY</span><h3>Registered students</h3></div><span className="count-badge">{students.length}</span></div>
     {students.length === 0 ? <EmptyState text="No students registered yet." /> : <div className="table-wrap"><table><thead><tr><th>Student</th><th>Roll number</th><th>Department</th><th>Year</th><th>Registered</th><th /></tr></thead><tbody>{students.map((student) => <tr key={student.id}><td><div className="student-cell"><div className="avatar">{student.name.charAt(0).toUpperCase()}</div><strong>{student.name}</strong></div></td><td>{student.roll_no}</td><td>{student.department}</td><td>{student.year}</td><td>{new Date(student.created_at).toLocaleDateString()}</td><td><div className="table-actions"><button className="text-button" onClick={() => openStudent(student)}>View details</button><button className="text-button danger-text" onClick={() => deleteStudent(student)} disabled={busy}>Delete</button></div></td></tr>)}</tbody></table></div>}
-    {selected && <div className="modal-backdrop" onClick={() => setSelected(null)}><div className="modal" onClick={(e) => e.stopPropagation()}><button className="modal-close" onClick={() => setSelected(null)}>×</button><span className="eyebrow">STUDENT PROFILE</span><h3>{selected.name}</h3><p>Roll {selected.roll_no} · {selected.department} · {selected.year}</p><div className="modal-actions"><button className="secondary-button danger-button" onClick={() => deleteStudent(selected)} disabled={busy}>{busy ? "Deleting…" : "Delete Student"}</button></div>
-      {busy ? <p>Loading attendance profile…</p> : analytics?.error ? <div className="inline-error">{analytics.error}</div> : analytics && <div className="student-insights">
-        <div className="stat-grid"><StatCard label="Attendance" value={analytics.attendance_percentage + "%"} icon="↗" /><StatCard label="Risk" value={analytics.risk_level.toUpperCase()} icon="!" /><StatCard label="Recent 10" value={analytics.recent_attendance_percentage + "%"} icon="◷" /><StatCard label="Late" value={analytics.late_count} icon="⌁" /></div>
-        <div className="quick-item"><b>Recovery</b><span>{analytics.classes_needed_for_75_percent === 0 ? "Already at 75%." : analytics.classes_needed_for_75_percent + " consecutive classes needed to reach 75%."}</span></div>
-        {analytics.common_absence_weekday && <div className="quick-item"><b>Pattern</b><span>Most recorded absences occur on <strong>{analytics.common_absence_weekday}</strong>.</span></div>}
-        <div className="panel"><span className="eyebrow">ATTENDANCE NOTES</span>{analytics.insights.map((insight) => <p key={insight}>• {insight}</p>)}</div>
-        <div className="history-count">{selectedRecords.length} attendance record{selectedRecords.length === 1 ? "" : "s"}</div>
-        {selectedRecords.length ? selectedRecords.map((record) => <AttendanceRow key={record.id} record={record} />) : <EmptyState text="No attendance records yet." />}
-      </div>}
-    </div></div>}</section>;
+    {selected && (
+      <StudentDetailModal
+        studentId={selected.id}
+        studentName={selected.name}
+        onClose={() => setSelected(null)}
+      />
+    )}</section>;
 }
 function ReportsPage({ attendance, students, loading }) {
   const [date, setDate] = useState(""); const [rollNo, setRollNo] = useState("");
@@ -994,57 +1466,99 @@ function ClassroomsPage({ classrooms, onChanged }) {
 function RoleWorkspace({ role, username, onLogout }) {
   const [page, setPage] = useState("dashboard");
   const [data, setData] = useState(null);
+  const [teacherAnalytics, setTeacherAnalytics] = useState(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState(null);
+
   useEffect(() => {
     let active = true;
     let pending = false;
-    // Prevent overlapping refreshes and discard responses after logout/unmount.
     const load = async () => {
       if (pending) return;
       pending = true;
       try {
-        const result = role === "student" ? await api.portal() : await Promise.all([api.classrooms(), api.sections(), api.sessions()]);
-        if (active) { setData(result); setError(""); }
+        if (role === "student") {
+          const result = await api.portal();
+          if (active) { setData(result); setError(""); }
+        } else {
+          const [classrooms, sections, sessions, tAnalytics] = await Promise.all([
+            api.classrooms(),
+            api.sections(),
+            api.sessions(),
+            api.teacherAnalytics(username).catch(() => null),
+          ]);
+          if (active) {
+            setData([classrooms, sections, sessions]);
+            setTeacherAnalytics(tAnalytics);
+            setError("");
+          }
+        }
       } catch (err) { if (active) setError(err.message); }
       finally { pending = false; }
     };
     load();
     const timer = setInterval(load, 15000);
     return () => { active = false; clearInterval(timer); };
-  }, [role]);
+  }, [role, username]);
+
   const signOut = () => {
     sessionStorage.removeItem("campuseye_access_token");
     sessionStorage.removeItem("campuseye_username");
     onLogout();
   };
-  const student = role === "student";
-  const analytics = student ? data?.analytics : null;
-  const courses = data ? (student ? data.courses || [] : data[1]) : [];
-  const days = (value) => String(value).split(",").map((day) => ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][Number(day)]).filter(Boolean).join(", ");
-  return <main className="main-content role-workspace">
-    <header className="role-header"><div><span className="eyebrow">CAMPUSEYE · {student ? "STUDENT" : "TEACHER"}</span><h1>{student ? "My attendance" : "Teacher dashboard"}</h1><p>Welcome, {analytics?.name || username}</p></div><button className="secondary-button" onClick={signOut}>Sign out</button></header>
-    {!student && <nav className="attendance-mode-tabs" aria-label="Teacher workspace">
-      {[["dashboard", "Overview"], ["courses", "My courses"], ["attendance", "Mark attendance"], ["review", "Review attendance"]].map(([key, label]) => <button key={key} className={page === key ? "active" : ""} onClick={() => { setPage(key); setNotice(null); }}>{label}</button>)}
-    </nav>}
-    {error && <p role="alert" className="inline-error">{error}</p>}
-    {notice && <p role="status" className={"inline-error " + (notice.ok ? "inline-success" : "")}>{notice.message}</p>}
-    {!data && !error && <p role="status">Loading your workspace…</p>}
-    {data && (student || page === "dashboard") && <>
-      <section className="stat-grid">
-        {student ? <><StatCard label="Finalized attendance" value={analytics.total_records ? `${analytics.attendance_percentage}%` : "—"} icon="↗" /><StatCard label="Finalized lectures" value={analytics.total_records} icon="▤" /><StatCard label="Present (including late)" value={analytics.present_count} icon="✓" /><StatCard label="Absent" value={analytics.absent_count} icon="◌" /></> : <><StatCard label="Assigned courses" value={courses.length} icon="▤" /><StatCard label="Assigned classrooms" value={data[0].length} icon="▦" /><StatCard label="Live sessions" value={data[2].filter((row) => row.status === "running").length} icon="◉" /><StatCard label="Incomplete captures" value={data[2].filter((row) => !["running", "completed", "reviewed"].includes(row.status)).length} icon="✓" /></>}
-      </section>
-      <section className="panel"><h2>{student ? "My courses" : "Assigned courses & rosters"}</h2>
-        {!courses.length ? <EmptyState text={student ? "You are not enrolled in any courses yet. Contact your administrator." : "No courses are assigned to your account yet. Ask an administrator to assign a course, roster, and camera."} /> : <div className="table-wrap"><table><thead><tr><th>Course</th><th>Section</th><th>Schedule</th>{!student && <th>Enrolled students</th>}</tr></thead><tbody>{courses.map((course) => <tr key={course.id}><td>{course.course}</td><td>{course.section}</td><td>{days(course.weekdays)} · {course.start_time}–{course.end_time}</td>{!student && <td>{course.student_ids.length}</td>}</tr>)}</tbody></table></div>}
-      </section>
-      {student && <section className="panel"><h2>My attendance history</h2><p>Percentages include finalized lectures only. Incomplete lectures, excused attendance, and device-camera demo marks are excluded.</p>
-        {!data.records.length ? <EmptyState text="No attendance records yet." /> : <div className="table-wrap"><table><thead><tr><th>Date</th><th>Lecture</th><th>Status</th><th>Session</th></tr></thead><tbody>{data.records.map((row, index) => <tr key={index}><td>{row.date}</td><td>{row.session_id ? `Lecture ${row.session_id}` : "Device camera"}</td><td>{row.status}</td><td>{row.session_id ? (row.reviewed ? "Finalized" : "Not finalized") : "Demo record"}</td></tr>)}</tbody></table></div>}
-      </section>}
-    </>}
-    {data && !student && page === "courses" && <TeacherCourses username={username} />}
-    {data && !student && page === "attendance" && <AttendancePage classrooms={data[0]} students={[]} onReview={() => setPage("review")} onResult={setNotice} />}
-    {data && !student && page === "review" && <TeacherReviewPage />}
-  </main>;
+
+  if (role === "student") {
+    if (!data && !error) return <p role="status">Loading student portal…</p>;
+    if (error) return <div className="inline-error">{error}</div>;
+    return <StudentWorkspace data={data} username={username} onLogout={signOut} />;
+  }
+
+  return (
+    <main className="main-content role-workspace">
+      <header className="role-header">
+        <div>
+          <span className="eyebrow">CAMPUSEYE · TEACHER DASHBOARD</span>
+          <h1>Faculty Attendance Station</h1>
+          <p>Welcome, Professor {username}</p>
+        </div>
+        <div style={{ display: "flex", gap: "10px", alignItems: "center" }}>
+          <ThemeSwitcher />
+          <button className="secondary-button" onClick={signOut}>Sign out</button>
+        </div>
+      </header>
+
+      <nav className="attendance-mode-tabs" aria-label="Teacher workspace" style={{ marginBottom: 20 }}>
+        {[
+          ["dashboard", "Overview & Class Analytics"],
+          ["courses", "My Courses"],
+          ["attendance", "Mark Attendance"],
+          ["review", "Review Attendance"],
+          ["timetable", "College Timetable"],
+        ].map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            className={page === key ? "active" : ""}
+            onClick={() => { setPage(key); setNotice(null); }}
+          >
+            {label}
+          </button>
+        ))}
+      </nav>
+
+      {error && <p role="alert" className="inline-error">{error}</p>}
+      {notice && <p role="status" className={"inline-error " + (notice.ok ? "inline-success" : "")}>{notice.message}</p>}
+      {!data && !error && <p role="status">Loading teacher workspace…</p>}
+
+      {data && page === "dashboard" && (
+        <TeacherAnalyticsDashboard teacherAnalytics={teacherAnalytics} username={username} />
+      )}
+      {data && page === "courses" && <TeacherCourses username={username} />}
+      {data && page === "attendance" && <AttendancePage classrooms={data[0]} students={[]} onReview={() => setPage("review")} onResult={setNotice} />}
+      {data && page === "review" && <TeacherReviewPage />}
+      {data && page === "timetable" && <CollegeTimetablePage />}
+    </main>
+  );
 }
 
 /** Review only camera absences; recognized presence is applied automatically. */
@@ -1053,6 +1567,7 @@ function SessionReview() {
   const [id, setId] = useState("");
   const [records, setRecords] = useState([]);
   const [history, setHistory] = useState([]);
+  const [downloading, setDownloading] = useState(false);
   const selectionRef = useRef(id);
   selectionRef.current = id;
   const [error, setError] = useState("");
@@ -1084,7 +1599,85 @@ function SessionReview() {
   const absences = records.filter((row) => row.status === "absent");
   const present = records.filter((row) => ["present", "late"].includes(row.status));
   return <section className="panel"><h2>Review camera absences</h2><p>Recognized students are marked present automatically. After the session ends, only correct students the camera missed or confirm excused absences. Leave genuinely absent students unchanged.</p>
+    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px", marginBottom: 12 }}>
+      <div>
+        <p style={{ margin: 0, fontSize: "12px", color: "var(--muted)" }}>
+          Download official attendance sheets in Microsoft Excel format (.xlsx) for grading & academic records.
+        </p>
+      </div>
+      <button
+        type="button"
+        className="secondary-button"
+        disabled={downloading || sessions.length === 0}
+        onClick={async () => {
+          setDownloading(true);
+          try {
+            await api.downloadAllSessionsExcel();
+            setMessage("Master attendance Excel sheet (all lectures) downloaded successfully!");
+          } catch (err) {
+            setError(err.message);
+          } finally {
+            setDownloading(false);
+          }
+        }}
+        style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12px" }}
+      >
+        <span>📁</span> {downloading ? "Exporting…" : "Download All Lectures Excel (.xlsx)"}
+      </button>
+    </div>
+
     <Field label="Lecture" value={id} disabled={busy} onChange={(value) => { setId(value); setRecords([]); setHistory([]); setError(""); setMessage(""); }}><option value="">Choose a session</option>{sessions.map((item) => <option key={item.id} value={item.id}>#{item.id} · {new Date(item.started_at).toLocaleString()} · {item.status}</option>)}</Field>
+
+    {id && (
+      <div style={{
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "space-between",
+        flexWrap: "wrap",
+        gap: "12px",
+        padding: "12px 16px",
+        background: "rgba(16, 185, 129, 0.08)",
+        border: "1px solid rgba(16, 185, 129, 0.25)",
+        borderRadius: "8px",
+        margin: "10px 0 16px"
+      }}>
+        <div>
+          <strong style={{ display: "block", fontSize: "13px", color: "var(--strong)" }}>
+            📊 Lecture Session #{id} Attendance Sheet
+          </strong>
+          <small style={{ color: "var(--muted)" }}>
+            Includes all present, absent, excused, and late students with timestamps & review notes.
+          </small>
+        </div>
+        <button
+          type="button"
+          className="primary-button"
+          disabled={downloading}
+          onClick={async () => {
+            setDownloading(true);
+            try {
+              await api.downloadSessionExcel(id);
+              setMessage(`Lecture #${id} Excel attendance sheet downloaded!`);
+            } catch (err) {
+              setError(err.message);
+            } finally {
+              setDownloading(false);
+            }
+          }}
+          style={{
+            background: "#10b981",
+            color: "#fff",
+            display: "inline-flex",
+            alignItems: "center",
+            gap: "7px",
+            fontSize: "12px",
+            boxShadow: "0 4px 12px rgba(16, 185, 129, 0.28)"
+          }}
+        >
+          <span>📥</span> {downloading ? "Exporting Excel…" : "Download Excel Attendance (.xlsx)"}
+        </button>
+      </div>
+    )}
     {sessions.length === 0 && <p>No lecture sessions yet.</p>}
     {message && <div role="status" className="inline-error inline-success">{message}</div>}
     {error && <p role="alert" className="inline-error">{error}</p>}

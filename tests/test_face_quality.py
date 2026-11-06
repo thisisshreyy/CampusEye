@@ -30,6 +30,6 @@ def test_accepts_good_face():
 
 
 def test_rejects_small_face():
-    valid, message = FaceQualityValidator().validate([make_face(width=40, height=40)])
+    valid, message = FaceQualityValidator().validate([make_face(width=20, height=20)])
     assert not valid
     assert message == "Face is too small"

@@ -12,7 +12,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY . .
 
 RUN useradd --create-home --uid 10001 campuseye \
-    && chown -R campuseye:campuseye /app
+    && mkdir -p /home/campuseye/.insightface/models \
+    && chown -R campuseye:campuseye /app /home/campuseye
 USER campuseye
 
 EXPOSE 8000

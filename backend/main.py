@@ -110,6 +110,14 @@ async def lifespan(app: FastAPI):
                 session.status = "incomplete"
                 session.ended_at = now_local()
             db.commit()
+            try:
+                from backend.models.academic import CourseSection
+                if db.query(Classroom).count() < 11 or db.query(CourseSection).count() < 14:
+                    from backend.seed_timetable import seed as seed_timetable
+                    logger.info("Auto-seeding college timetable classrooms and courses")
+                    seed_timetable()
+            except Exception:
+                logger.exception("Could not auto-seed timetable")
         app.state.device_lecture_service = DeviceLectureService(
             app.state.detector, app.state.encoder, app.state.recognition_service,
             app.state.cctv_service._inference_lock,
@@ -150,11 +158,11 @@ async def production_auth(request: Request, call_next):
                 return JSONResponse(status_code=401, content={"detail": "Authentication required"})
             if user.role not in {"admin", "teacher", "student"}:
                 return JSONResponse(status_code=403, content={"detail": "Unsupported account role"})
-            if user.role == "student" and path not in {"/portal", "/auth/me"}:
+            if user.role == "student" and path not in {"/portal", "/auth/me", "/timetable"}:
                 return JSONResponse(status_code=403, content={"detail": "Use your private student portal"})
             if user.role == "teacher":
-                allowed = (path in {"/auth/me", "/sections", "/cameras", "/classrooms", "/sessions"}
-                           and (request.method == "GET" or (request.method == "POST" and path in {"/sessions", "/sections"}))) or path.startswith(("/sessions/", "/reviews/"))
+                allowed = (path in {"/auth/me", "/sections", "/cameras", "/classrooms", "/sessions", "/timetable"}
+                           and (request.method == "GET" or (request.method == "POST" and path in {"/sessions", "/sections"}))) or path.startswith(("/sessions/", "/reviews/", "/analytics/teacher", "/analytics/sessions/"))
                 allowed = allowed or (path == "/teaching/options" and request.method == "GET") or (path.startswith("/sections/") and request.method == "PUT")
                 if not allowed:
                     return JSONResponse(status_code=403, content={"detail": "Use your assigned course sessions"})
@@ -509,6 +517,7 @@ def mark_attendance(
 async def recognize_attendance(
     file: UploadFile = File(...),
     classroom_id: int | None = Query(default=None),
+    section_id: int | None = Query(default=None),
     db: Session = Depends(get_db),
 ):
     if _production:
@@ -525,15 +534,6 @@ async def recognize_attendance(
     if image is None:
         return {"success": False, "message": "Invalid image file"}
 
-    recognition_service = app.state.recognition_service
-
-    if not recognition_service.matcher.registered_embeddings:
-        return {
-            "success": False,
-            "message": "No registered students are available for recognition",
-            "results": [],
-        }
-
     try:
         faces = app.state.detector.detect(image)
         faces = app.state.detection_gate.filter(faces, image.shape)
@@ -541,13 +541,44 @@ async def recognize_attendance(
         raise HTTPException(status_code=422, detail="Unable to process the attendance image") from exc
 
     if not faces:
-        return {"success": False, "message": "No acceptable faces were detected", "results": []}
+        return {
+            "success": False,
+            "message": "No acceptable faces were detected",
+            "results": [],
+            "detected_count": 0,
+            "recognized_count": 0,
+        }
+
+    recognition_service = app.state.recognition_service
+    has_gallery = bool(recognition_service.matcher.registered_embeddings)
+
+    if not has_gallery:
+        results = [
+            {
+                "recognized": False,
+                "student_id": None,
+                "roll_no": None,
+                "score": 0.0,
+                "attendance_marked": False,
+                "message": "Face detected (no registered students in database)",
+                "bbox": [float(c) for c in getattr(f, "bbox", [])],
+            }
+            for f in faces
+        ]
+        return {
+            "success": True,
+            "message": f"{len(faces)} face(s) detected, but no registered students exist in database gallery yet.",
+            "detected_count": len(faces),
+            "recognized_count": 0,
+            "results": results,
+        }
 
     try:
         embeddings = app.state.encoder.encode_batch(faces, image)
         matches = recognition_service.match_many(embeddings)
         results = []
         for index, (student_match, score) in enumerate(matches):
+            box = [float(c) for c in getattr(faces[index], "bbox", [])]
             if student_match is None:
                 results.append({
                     "recognized": False,
@@ -556,11 +587,20 @@ async def recognize_attendance(
                     "score": float(score),
                     "attendance_marked": False,
                     "message": "Unknown face",
+                    "bbox": box,
                 })
                 continue
             result = recognition_service.recognize_and_mark(db, embeddings[index], classroom_id)
+            result["bbox"] = box
             results.append(result)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    return {"success": True, "results": results}
+    recognized_count = sum(1 for r in results if r.get("recognized"))
+    return {
+        "success": True,
+        "message": f"Processed {len(faces)} face(s): {recognized_count} recognized and marked present.",
+        "detected_count": len(faces),
+        "recognized_count": recognized_count,
+        "results": results,
+    }

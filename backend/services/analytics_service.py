@@ -276,3 +276,206 @@ def get_session_analytics(db: Session, session_id: int) -> dict:
         "absent": absent,
         "attendance_rate": round(100 * present / expected, 2) if expected else 0.0,
     }
+
+
+def get_student_course_analytics(db: Session, student_id: int) -> list[dict]:
+    """Per-course attendance breakdown for the student portal analytics."""
+    from backend.models.academic import CourseSection, SectionEnrollment
+
+    student = db.get(Student, student_id)
+    if student is None:
+        raise ValueError("Student not found")
+
+    enrolled_sections = list(db.execute(
+        select(CourseSection, SectionEnrollment)
+        .join(SectionEnrollment, SectionEnrollment.section_id == CourseSection.id)
+        .where(SectionEnrollment.student_id == student_id)
+    ).all())
+
+    reviewed_ids = set(db.scalars(
+        select(ClassSession.id).where(ClassSession.status.in_(["completed", "reviewed"]))
+    ))
+
+    course_analytics = []
+    for section, _ in enrolled_sections:
+        # Sessions for this course section
+        session_ids = set(db.scalars(
+            select(ClassSession.id).where(
+                ClassSession.section_id == section.id,
+                ClassSession.id.in_(reviewed_ids)
+            )
+        ))
+        if not session_ids:
+            course_analytics.append({
+                "course": section.course,
+                "section": section.section,
+                "section_id": section.id,
+                "teacher_username": section.teacher_username,
+                "total_lectures": 0,
+                "attended": 0,
+                "absent": 0,
+                "late": 0,
+                "attendance_percentage": 0.0,
+                "classes_needed_for_75": 0,
+                "status": "no_data",
+            })
+            continue
+
+        records = list(db.scalars(
+            select(Attendance).where(
+                Attendance.student_id == student_id,
+                Attendance.session_id.in_(session_ids),
+                Attendance.status.in_(["present", "absent", "late"]),
+            )
+        ).all())
+
+        total = len(records)
+        attended = sum(1 for r in records if r.status in {"present", "late"})
+        absent = sum(1 for r in records if r.status == "absent")
+        late = sum(1 for r in records if r.status == "late")
+        pct = round(100 * attended / total, 2) if total else 0.0
+        needed = _required_classes(attended, total, 0.75)
+
+        status = "safe" if pct >= 75 else ("warning" if pct >= 65 else "danger")
+        course_analytics.append({
+            "course": section.course,
+            "section": section.section,
+            "section_id": section.id,
+            "teacher_username": section.teacher_username,
+            "total_lectures": total,
+            "attended": attended,
+            "absent": absent,
+            "late": late,
+            "attendance_percentage": pct,
+            "classes_needed_for_75": needed,
+            "status": status,
+        })
+
+    return course_analytics
+
+
+def get_teacher_analytics(db: Session, username: str) -> dict:
+    """Analytics for a teacher: per-course attendance data with session history."""
+    from backend.models.academic import CourseSection, SectionEnrollment
+    from backend.models import SessionParticipant
+
+    sections = list(db.scalars(
+        select(CourseSection).where(CourseSection.teacher_username == username)
+    ).all())
+
+    reviewed_ids = set(db.scalars(
+        select(ClassSession.id).where(ClassSession.status.in_(["completed", "reviewed"]))
+    ))
+
+    course_data = []
+    for section in sections:
+        enrolled_count = db.scalar(
+            select(func.count(SectionEnrollment.id))
+            .where(SectionEnrollment.section_id == section.id)
+        ) or 0
+
+        session_list = list(db.scalars(
+            select(ClassSession).where(
+                ClassSession.section_id == section.id
+            ).order_by(ClassSession.started_at.desc())
+        ).all())
+
+        session_analytics = []
+        total_present_all = 0
+        total_absent_all = 0
+        finalized_sessions = 0
+
+        for sess in session_list:
+            if sess.id not in reviewed_ids:
+                continue
+            finalized_sessions += 1
+            expected = db.scalar(
+                select(func.count(SessionParticipant.id))
+                .where(SessionParticipant.session_id == sess.id)
+            ) or 0
+            records = list(db.scalars(
+                select(Attendance).where(Attendance.session_id == sess.id)
+            ).all())
+            p = sum(1 for r in records if r.status in {"present", "late"})
+            a = sum(1 for r in records if r.status == "absent")
+            total_present_all += p
+            total_absent_all += a
+            session_analytics.append({
+                "session_id": sess.id,
+                "date": sess.started_at.strftime("%Y-%m-%d"),
+                "started_at": sess.started_at.isoformat(),
+                "expected": int(expected),
+                "present": p,
+                "absent": a,
+                "rate": round(100 * p / expected, 2) if expected else 0.0,
+            })
+
+        total_all = total_present_all + total_absent_all
+        course_data.append({
+            "section_id": section.id,
+            "course": section.course,
+            "section": section.section,
+            "classroom_id": section.classroom_id,
+            "enrolled_students": enrolled_count,
+            "total_sessions": len(session_list),
+            "finalized_sessions": finalized_sessions,
+            "overall_attendance_rate": round(100 * total_present_all / total_all, 2) if total_all else 0.0,
+            "session_history": session_analytics[-20:],  # last 20 sessions
+        })
+
+    return {
+        "teacher_username": username,
+        "courses": course_data,
+        "total_courses": len(sections),
+    }
+
+
+def get_admin_teacher_overview(db: Session) -> list[dict]:
+    """Overview of all teachers with aggregate course performance."""
+    from backend.models.academic import CourseSection, UserAccount
+
+    teachers = list(db.scalars(
+        select(UserAccount).where(
+            UserAccount.role.in_(["teacher", "admin"]),
+            UserAccount.status == "active"
+        )
+    ).all())
+
+    result = []
+    for teacher in teachers:
+        analytics = get_teacher_analytics(db, teacher.username)
+        total_enrolled = sum(c["enrolled_students"] for c in analytics["courses"])
+        avg_rate = 0.0
+        rates = [c["overall_attendance_rate"] for c in analytics["courses"] if c["finalized_sessions"] > 0]
+        if rates:
+            avg_rate = round(sum(rates) / len(rates), 2)
+
+        result.append({
+            "username": teacher.username,
+            "role": teacher.role,
+            "total_courses": analytics["total_courses"],
+            "total_enrolled_students": total_enrolled,
+            "average_attendance_rate": avg_rate,
+            "courses": [
+                {
+                    "course": c["course"],
+                    "section": c["section"],
+                    "enrolled_students": c["enrolled_students"],
+                    "finalized_sessions": c["finalized_sessions"],
+                    "overall_attendance_rate": c["overall_attendance_rate"],
+                }
+                for c in analytics["courses"]
+            ],
+        })
+
+    return result
+
+
+def get_admin_student_detail(db: Session, student_id: int) -> dict:
+    """Combined student analytics with per-course breakdown for admin drill-down."""
+    overall = get_student_analytics(db, student_id)
+    course_breakdown = get_student_course_analytics(db, student_id)
+    return {
+        **overall,
+        "course_breakdown": course_breakdown,
+    }

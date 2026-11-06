@@ -1,7 +1,7 @@
 from sqlalchemy import inspect, text
 
 from backend.core.database import Base, engine
-from backend.models import Attendance, Camera, ClassSession, Classroom, FaceEmbedding, RecognitionEvent, SessionParticipant, Student  # noqa: F401
+from backend.models import Attendance, Camera, ClassSession, Classroom, FaceEmbedding, RecognitionEvent, SessionParticipant, Student, TimetableSlot  # noqa: F401
 
 
 def main() -> None:
@@ -49,6 +49,9 @@ def main() -> None:
     if "section_id" not in session_columns:
         with engine.begin() as connection:
             connection.execute(text("ALTER TABLE class_sessions ADD COLUMN section_id INTEGER REFERENCES course_sections(id)"))
+
+    with engine.begin() as connection:
+        connection.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS unique_student_legacy_unassigned_attendance ON attendance (student_id, attendance_date) WHERE session_id IS NULL AND classroom_id IS NULL"))
 
     if engine.dialect.name == "postgresql":
         with engine.begin() as connection:
@@ -108,6 +111,12 @@ def main() -> None:
         for row in db.query(ClassSession):
             row.camera_url = protect_url(reveal_url(row.camera_url))
         db.commit()
+    from backend.seed_timetable import seed as seed_timetable
+    try:
+        seed_timetable()
+        print("College timetable classrooms, courses, and demo data seeded.")
+    except Exception as exc:
+        print(f"Notice: Timetable seed check: {exc}")
     print("CampusEye database tables are ready.")
 
 

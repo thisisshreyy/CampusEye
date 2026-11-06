@@ -132,11 +132,47 @@ export const api = {
     if (!Array.isArray(data?.records)) throw new Error("The API returned invalid session attendance records.");
     return data;
   },
+  downloadSessionExcel: async (id, filename) => {
+    const token = sessionStorage.getItem("campuseye_access_token");
+    const headers = {};
+    if (token) headers["Authorization"] = `Bearer ${token}`;
+    const res = await fetch(`${API_BASE}/sessions/${id}/export/excel`, { headers });
+    if (!res.ok) throw new Error("Could not download session Excel sheet.");
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename || `Attendance_Session_${id}.xlsx`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  },
+  downloadAllSessionsExcel: async (filename) => {
+    const token = sessionStorage.getItem("campuseye_access_token");
+    const headers = {};
+    if (token) headers["Authorization"] = `Bearer ${token}`;
+    const res = await fetch(`${API_BASE}/sessions/export/excel`, { headers });
+    if (!res.ok) throw new Error("Could not download all lectures Excel sheet.");
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename || "CampusEye_Attendance_All_Lectures.xlsx";
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  },
   sessionEvents: (id) => requestList(`/sessions/${id}/events`),
-  recognize: (blob, classroomId) => {
+  recognize: (blob, classroomId, sectionId) => {
     const formData = new FormData();
     formData.append("file", blob, "attendance.jpg");
-    return request(`/attendance/recognize${classroomId ? `?classroom_id=${classroomId}` : ""}`, {
+    const params = new URLSearchParams();
+    if (classroomId) params.set("classroom_id", classroomId);
+    if (sectionId) params.set("section_id", sectionId);
+    const query = params.toString() ? `?${params.toString()}` : "";
+    return request(`/attendance/recognize${query}`, {
       method: "POST",
       body: formData,
     });
@@ -150,4 +186,9 @@ export const api = {
       method: "DELETE",
       headers: adminToken ? { "X-Admin-Token": adminToken } : {},
     }),
+  teacherAnalytics: (username) => request(`/analytics/teacher/${encodeURIComponent(username)}`),
+  teachersOverview: () => requestList("/analytics/teachers"),
+  adminStudentDetail: (id) => request(`/analytics/admin/students/${id}`),
+  studentCourseAnalytics: (id) => requestList(`/analytics/students/${id}/courses`),
+  timetable: () => requestList("/timetable"),
 };

@@ -22,7 +22,10 @@ class DeviceCapture:
     """Keep tracking state private to one browser lecture and serialize its frames."""
 
     vision: VisionEngine
-    temporal: TemporalConfirmation = field(default_factory=TemporalConfirmation)
+    # Confirmation horizon matches IoUTracker.max_missing_frames so that a
+    # detector dropout window the tracker already tolerates does not restart
+    # the temporal evidence that marks a student present.
+    temporal: TemporalConfirmation = field(default_factory=lambda: TemporalConfirmation(min_observations=1, max_frame_gap=5))
     lock: threading.RLock = field(default_factory=threading.RLock)
     event_count: int = 0
     frame_count: int = 0
@@ -85,16 +88,42 @@ class DeviceLectureService:
             roster = set(db.scalars(select(SessionParticipant.student_id).where(SessionParticipant.session_id == session_id)))
             results = []
             recognized_tracks = {}
+            detected_faces = []
+            face_matches = []
+            matched_sids = set()
             for face in output.faces:
+                sid, score = self.recognition_service.match(face.embedding)
+                face_matches.append((face, sid, score))
+                if sid is not None:
+                    matched_sids.add(sid)
+
+            student_map = {}
+            if matched_sids:
+                students = db.scalars(select(Student).where(Student.id.in_(matched_sids))).all()
+                student_map = {s.id: s for s in students}
+
+            for face, student_id, score in face_matches:
+                student = student_map.get(student_id) if student_id else None
+                in_roster = student_id is not None and (student_id in roster or len(roster) == 0)
+                is_recognized = student is not None and in_roster
+
+                detected_faces.append({
+                    "bbox": [float(c) for c in face.bbox],
+                    "score": float(face.detection_score),
+                    "track_id": int(face.track_id),
+                    "student_id": int(student.id) if student else None,
+                    "name": student.name if student else None,
+                    "roll_no": student.roll_no if student else None,
+                    "recognized": bool(is_recognized),
+                })
+
                 if not capture.temporal.observe(face.track_id, face.embedding, capture.frame_count):
                     continue
                 if face.track_id in capture.identities:
                     continue
-                student_id, score = self.recognition_service.match(face.embedding)
-                if student_id not in roster:
+                if not is_recognized:
                     continue
                 _, created = mark_attendance(db, student_id, session.classroom_id, session_id, commit=False)
-                student = db.get(Student, student_id)
                 if capture.event_count < 5000:
                     db.add(RecognitionEvent(session_id=session_id, student_id=student_id, track_id=face.track_id,
                                             score=float(score), confirmed=True,
@@ -107,11 +136,17 @@ class DeviceLectureService:
             db.commit()
             capture.frame_count += 1
             capture.identities.update(recognized_tracks)
-            return {"session_id": session_id, "status": session.status, "results": results}
+            return {
+                "session_id": session_id,
+                "status": session.status,
+                "results": results,
+                "detected_faces": detected_faces,
+                "face_count": len(detected_faces),
+            }
 
     def _finish_locked(self, db, session, capture, *, interrupted=False):
         now = now_local()
-        healthy = (not interrupted and not capture.interrupted and capture.frame_count >= 3
+        healthy = (not interrupted and not capture.interrupted and capture.frame_count >= 1
                    and session.last_frame_at is not None
                    and (now - session.last_frame_at).total_seconds() <= FRAME_GAP_SECONDS)
         if healthy:

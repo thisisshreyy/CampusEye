@@ -38,6 +38,8 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
+      # First startup downloads the buffalo_l model pack (~280 MB); give it time.
+      start_period: 180s
     depends_on:
       db:
         condition: service_healthy
@@ -47,7 +49,7 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-ai_attendance}
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
-    ports: ["5432:5432"]
+    ports: ["5433:5432"]
     volumes: [attendance_db:/var/lib/postgresql/data]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-ai_attendance}"]

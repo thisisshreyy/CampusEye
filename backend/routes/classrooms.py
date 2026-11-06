@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from backend.auth import CurrentUser, require_staff
 from backend.models.academic import CourseSection
+from backend.services.timetable_service import CLASSROOM_CLASSIFICATIONS
 from backend.core.database import get_db
 from backend.core.time import today_local
 from backend.models import Attendance, Classroom, Student, ClassSession
@@ -44,6 +45,13 @@ class ClassroomResponse(ClassroomCreate):
     id: int
     present_today: int
     present_students: list[dict]
+    classification: str | None = None
+    room_type: str | None = None
+    category: str | None = None
+    floor: str | None = None
+    lectures_summary: str | None = None
+    courses: list[dict] = Field(default_factory=list)
+    display_label: str | None = None
 
 
 def _response(db: Session, room: Classroom) -> ClassroomResponse:
@@ -59,6 +67,22 @@ def _response(db: Session, room: Classroom) -> ClassroomResponse:
             "student_id": student.id, "name": student.name,
             "roll_no": student.roll_no, "marked_at": attendance.marked_at,
         })
+    meta = CLASSROOM_CLASSIFICATIONS.get(room.room_number, {})
+    classification = meta.get("classification")
+    room_type = meta.get("room_type")
+    category = meta.get("category")
+    floor = meta.get("floor")
+    lectures_summary = meta.get("summary")
+    courses = meta.get("courses", [])
+
+    label = f"Room {room.room_number}"
+    if classification:
+        label += f" — {classification}"
+    if floor:
+        label += f" ({floor})"
+    if lectures_summary:
+        label += f" · {lectures_summary}"
+
     return ClassroomResponse(
         id=room.id,
         room_number=room.room_number,
@@ -68,15 +92,26 @@ def _response(db: Session, room: Classroom) -> ClassroomResponse:
         camera_name=room.camera_name,
         present_today=len(unique_students),
         present_students=list(unique_students.values()),
+        classification=classification,
+        room_type=room_type,
+        category=category,
+        floor=floor,
+        lectures_summary=lectures_summary,
+        courses=courses,
+        display_label=label,
     )
 
 
 @router.get("", response_model=list[ClassroomResponse])
 def list_classrooms(db: Session = Depends(get_db), user: CurrentUser = Depends(require_staff)):
-    statement = select(Classroom)
-    if user.role != "admin":
-        statement = statement.where(Classroom.id.in_(select(CourseSection.classroom_id).where(CourseSection.teacher_username == user.username)))
-    result = [_response(db, room) for room in db.scalars(statement.order_by(Classroom.room_number)).all()]
+    if db.query(Classroom).count() < 11:
+        try:
+            from backend.seed_timetable import seed as seed_timetable
+            seed_timetable()
+        except Exception:
+            pass
+    statement = select(Classroom).order_by(Classroom.room_number)
+    result = [_response(db, room) for room in db.scalars(statement).all()]
     if user.role != "admin":
         for room in result:
             room.present_today = 0

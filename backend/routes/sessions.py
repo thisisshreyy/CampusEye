@@ -10,7 +10,8 @@ from sqlalchemy.orm import Session
 
 from backend.auth import CurrentUser, require_staff
 from backend.routes.academic import section_access
-from backend.models.academic import AttendanceReview, SectionEnrollment
+from backend.models.academic import AttendanceReview, SectionEnrollment, CourseSection
+from backend.services.excel_service import generate_session_excel, generate_all_sessions_excel
 from backend.services.camera_security import protect_url, reveal_url, validate_camera_url
 from backend.core.database import get_db
 from backend.core.time import now_local
@@ -267,6 +268,91 @@ def session_attendance(
             for student, attendance in rows
         ],
     }
+
+
+@router.get("/{session_id}/export/excel")
+def export_session_excel(
+    session_id: int, db: Session = Depends(get_db), user: CurrentUser = Depends(require_staff)
+):
+    session = db.get(ClassSession, session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="Session not found")
+    _authorize_session(db, session, user)
+
+    course_section = db.get(CourseSection, session.section_id) if session.section_id else None
+    classroom = db.get(Classroom, session.classroom_id) if session.classroom_id else None
+
+    student_rows = db.execute(
+        select(Student, Attendance)
+        .join(SessionParticipant, SessionParticipant.student_id == Student.id)
+        .outerjoin(
+            Attendance,
+            (Attendance.student_id == Student.id) & (Attendance.session_id == session_id),
+        )
+        .where(SessionParticipant.session_id == session_id)
+        .order_by(Student.roll_no)
+    ).all()
+
+    reviews = db.scalars(
+        select(AttendanceReview).where(AttendanceReview.session_id == session_id)
+    ).all()
+
+    excel_bytes = generate_session_excel(session, course_section, classroom, student_rows, reviews)
+    raw_name = course_section.course if course_section else "Lecture"
+    clean_name = "".join(c for c in raw_name if c.isalnum() or c in (" ", "-", "_")).strip().replace(" ", "_")
+    date_str = session.started_at.strftime("%Y%m%d") if session.started_at else "session"
+    filename = f"Attendance_Session_{session_id}_{clean_name}_{date_str}.xlsx"
+
+    return Response(
+        content=excel_bytes,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@router.get("/export/excel")
+def export_all_sessions_excel(
+    db: Session = Depends(get_db), user: CurrentUser = Depends(require_staff)
+):
+    stmt = select(ClassSession).order_by(ClassSession.started_at.desc())
+    if user.role != "admin":
+        stmt = stmt.join(CourseSection, CourseSection.id == ClassSession.section_id).where(CourseSection.teacher_username == user.username)
+    sessions = db.scalars(stmt).all()
+
+    sessions_data = []
+    for s in sessions:
+        sec = db.get(CourseSection, s.section_id) if s.section_id else None
+        room = db.get(Classroom, s.classroom_id) if s.classroom_id else None
+        rows = db.execute(
+            select(Student, Attendance)
+            .join(SessionParticipant, SessionParticipant.student_id == Student.id)
+            .outerjoin(
+                Attendance,
+                (Attendance.student_id == Student.id) & (Attendance.session_id == s.id),
+            )
+            .where(SessionParticipant.session_id == s.id)
+            .order_by(Student.roll_no)
+        ).all()
+        sessions_data.append({
+            "session": s,
+            "course_section": sec,
+            "classroom": room,
+            "records": rows,
+        })
+
+    excel_bytes = generate_all_sessions_excel(sessions_data)
+    filename = f"CampusEye_Attendance_All_Lectures_{now_local().strftime('%Y%m%d')}.xlsx"
+    return Response(
+        content=excel_bytes,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 @router.get("/{session_id}/events")

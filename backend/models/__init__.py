@@ -6,6 +6,7 @@ from backend.models.face_embedding import FaceEmbedding
 from backend.models.recognition_event import RecognitionEvent
 from backend.models.student import Student
 from backend.models.session_participant import SessionParticipant
+from backend.models.timetable import TimetableSlot
 
 __all__ = [
     "Attendance",
@@ -19,6 +20,7 @@ __all__ = [
     "SectionEnrollment",
     "SessionParticipant",
     "Student",
+    "TimetableSlot",
 ]
 
 from backend.models.academic import CourseSection, SectionEnrollment, AttendanceReview

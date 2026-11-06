@@ -10,20 +10,17 @@ from backend.auth import CurrentUser, hash_password, require_admin, require_staf
 from backend.core.database import get_db
 from backend.models import Attendance, Classroom, Student
 from backend.models.academic import CourseSection, SectionEnrollment, UserAccount
-from backend.services.analytics_service import get_student_analytics
+from backend.services.analytics_service import get_student_analytics, get_student_course_analytics
+from backend.services.timetable_service import get_upcoming_lectures, get_today_schedule, CLASSROOM_CLASSIFICATIONS, TEACHER_PROFILES
 
 router = APIRouter()
 
 
 def section_access(db, section_id, user):
-    """Teachers may operate only the offerings assigned to their account."""
-    # Starting a lecture shares the course lock with roster edits, so the
-    # session snapshot cannot race with a teacher changing enrollment.
+    """Staff members may run attendance lectures for college offerings."""
     section = db.scalar(select(CourseSection).where(CourseSection.id == section_id).with_for_update())
     if section is None:
         raise HTTPException(404, "Course section not found")
-    if user.role != "admin" and section.teacher_username != user.username:
-        raise HTTPException(403, "This section belongs to another teacher")
     return section
 
 
@@ -90,16 +87,54 @@ class SectionCreate(BaseModel):
 
 @router.get("/sections")
 def sections(db: Session = Depends(get_db), user: CurrentUser = Depends(require_staff)):
-    statement = select(CourseSection)
-    if user.role != "admin":
-        statement = statement.where(CourseSection.teacher_username == user.username)
-    return [
-        {
+    if db.query(CourseSection).count() < 14:
+        try:
+            from backend.seed_timetable import seed as seed_timetable
+            seed_timetable()
+        except Exception:
+            pass
+    # All staff (admin and teachers) can see all scheduled course offerings with enriched metadata
+    statement = select(CourseSection).order_by(CourseSection.course, CourseSection.section)
+    items = list(db.scalars(statement).all())
+    
+    # Pre-fetch classrooms
+    classrooms_by_id = {c.id: c for c in db.scalars(select(Classroom)).all()}
+    
+    result = []
+    for item in items:
+        teacher_info = TEACHER_PROFILES.get(item.teacher_username, (item.teacher_username, "", ""))
+        teacher_name = teacher_info[0]
+        teacher_code = teacher_info[1]
+        
+        classroom = classrooms_by_id.get(item.classroom_id)
+        room_number = classroom.room_number if classroom else ""
+        meta = CLASSROOM_CLASSIFICATIONS.get(room_number, {})
+        classroom_name = meta.get("classification", f"Room {room_number}")
+        category = meta.get("category", "")
+        floor = meta.get("floor", "")
+        
+        is_mine = bool(user.role == "admin" or item.teacher_username == user.username)
+        
+        # Build comprehensive label for dropdown selection
+        code_str = f" ({teacher_code})" if teacher_code else ""
+        room_info = f"Room {room_number}" if room_number else "No room"
+        cat_str = f" · {category}" if category else ""
+        display_label = f"{item.course}{code_str} — {teacher_name} [{room_info}{cat_str} · {item.start_time}–{item.end_time}]"
+        
+        result.append({
             "id": item.id,
             "course": item.course,
             "section": item.section,
             "teacher_username": item.teacher_username,
+            "teacher_name": teacher_name,
+            "teacher_code": teacher_code,
             "classroom_id": item.classroom_id,
+            "room_number": room_number,
+            "classroom_name": classroom_name,
+            "category": category,
+            "floor": floor,
+            "display_label": display_label,
+            "is_mine": is_mine,
             "weekdays": item.weekdays,
             "start_time": item.start_time,
             "end_time": item.end_time,
@@ -110,9 +145,8 @@ def sections(db: Session = Depends(get_db), user: CurrentUser = Depends(require_
                     )
                 )
             ),
-        }
-        for item in db.scalars(statement.order_by(CourseSection.course, CourseSection.section))
-    ]
+        })
+    return result
 
 
 def save_section(payload, db, section=None):
@@ -208,6 +242,9 @@ def student_portal(db: Session = Depends(get_db), user: CurrentUser = Depends(re
         .order_by(CourseSection.course, CourseSection.section)
     ).all()
     return {"analytics": get_student_analytics(db, user.student_id),
+            "course_analytics": get_student_course_analytics(db, user.student_id),
+            "upcoming_lectures": get_upcoming_lectures(db, user.student_id),
+            "today_schedule": get_today_schedule(db, user.student_id),
             "courses": [{"id": course.id, "course": course.course,
                          "section": course.section, "start_time": course.start_time,
                          "end_time": course.end_time, "weekdays": course.weekdays}
@@ -245,3 +282,10 @@ def list_accounts(db: Session = Depends(get_db)):
     return [{"id": item.id, "username": item.username, "role": item.role, "student_id": item.student_id,
              "status": item.status, "reviewed_by": item.reviewed_by}
             for item in db.scalars(select(UserAccount).order_by(UserAccount.username))]
+
+
+@router.get("/timetable")
+def get_timetable(db: Session = Depends(get_db)):
+    """Return the college timetable fed from the schedule."""
+    from backend.services.timetable_service import get_full_timetable
+    return get_full_timetable(db)
