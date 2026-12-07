@@ -1,5 +1,8 @@
 # CampusEye
 
+**🚀 Live App:** https://campus-eye-iota.vercel.app/  
+**API Health:** https://campuseye-api.onrender.com/health/ready
+
 CampusEye is an AI-powered campus attendance system that uses InsightFace for face detection and embeddings, PostgreSQL for persistent student/attendance data, FastAPI for the backend API, and React/Vite for the browser dashboard.
 
 ## System architecture
