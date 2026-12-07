@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import ThemeSwitcher from "./ThemeSwitcher";
 import { api } from "../api";
 import {
   DonutChart,
@@ -1048,9 +1049,12 @@ export function StudentWorkspace({ data, username, onLogout }) {
             {analytics.department} · {analytics.year}
           </p>
         </div>
-        <button className="secondary-button" onClick={onLogout}>
-          Sign out
-        </button>
+        <div style={{ display: "flex", gap: "10px", alignItems: "center" }}>
+          <ThemeSwitcher />
+          <button className="secondary-button" onClick={onLogout}>
+            Sign out
+          </button>
+        </div>
       </header>
 
       {/* Navigation Tabs */}

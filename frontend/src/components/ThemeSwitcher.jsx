@@ -1,59 +1,113 @@
 import React, { useState, useEffect, useRef } from "react";
 
+export const DEFAULT_THEME_ID = "amber";
+
 export const PRESET_THEMES = [
-  { id: "amber", name: "Amber (Default)", icon: "🟠", accent: "#f28a24", bg: "#141414", surface: "#1b1b1b" },
-  { id: "black", name: "Black (Midnight)", icon: "⚫", accent: "#f4f4f5", bg: "#09090b", surface: "#121215" },
-  { id: "blue", name: "Blue (Oceanic)", icon: "🔵", accent: "#3b82f6", bg: "#070d19", surface: "#0b1528" },
-  { id: "emerald", name: "Emerald", icon: "🟢", accent: "#10b981", bg: "#04120b", surface: "#091e14" },
-  { id: "purple", name: "Cyber Violet", icon: "🟣", accent: "#a855f7", bg: "#0e0919", surface: "#160e26" },
+  { id: "amber", name: "Amber (Default)", icon: "🟠", accent: "#f28a24", bg: "#141414", surface: "#1b1b1b", isDark: true },
+  { id: "black", name: "Black (Midnight)", icon: "⚫", accent: "#ffffff", bg: "#09090b", surface: "#121215", isDark: true },
+  { id: "white", name: "White (Clean Light)", icon: "⚪", accent: "#2563eb", bg: "#f8fafc", surface: "#ffffff", isDark: false },
+  { id: "blue", name: "Oceanic Blue", icon: "🔵", accent: "#3b82f6", bg: "#070d19", surface: "#0b1528", isDark: true },
+  { id: "emerald", name: "Emerald Forest", icon: "🟢", accent: "#10b981", bg: "#04120b", surface: "#091e14", isDark: true },
+  { id: "purple", name: "Cyber Violet", icon: "🟣", accent: "#a855f7", bg: "#0e0919", surface: "#160e26", isDark: true },
 ];
 
 export const ACCENT_SWATCHES = [
-  "#3b82f6", // Blue
-  "#f28a24", // Amber
-  "#10b981", // Emerald
+  "#2563eb", // Royal Blue
+  "#f28a24", // Sunset Amber
+  "#10b981", // Emerald Green
   "#a855f7", // Violet
-  "#ef4444", // Crimson
-  "#06b6d4", // Cyan
-  "#ec4899", // Rose
-  "#eab308", // Gold
-  "#ffffff", // Clean White
-  "#64748b", // Slate
+  "#ef4444", // Crimson Red
+  "#06b6d4", // Electric Cyan
+  "#ec4899", // Rose Pink
+  "#eab308", // Golden Yellow
+  "#ffffff", // Crisp White
+  "#0f172a", // Deep Slate
 ];
 
-export function applyTheme(themeId, customAccent = null, customBg = null) {
+function isColorDark(hex) {
+  if (!hex || typeof hex !== "string" || !hex.startsWith("#")) return true;
+  const c = hex.replace("#", "");
+  const fullHex = c.length === 3 ? c.split("").map(ch => ch + ch).join("") : c;
+  const r = parseInt(fullHex.substring(0, 2), 16) || 0;
+  const g = parseInt(fullHex.substring(2, 4), 16) || 0;
+  const b = parseInt(fullHex.substring(4, 6), 16) || 0;
+  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return luminance < 0.5;
+}
+
+function getSavedThemeId() {
+  if (localStorage.getItem("campuseye_theme_explicit") === "1") {
+    return localStorage.getItem("campuseye_theme_id") || DEFAULT_THEME_ID;
+  }
+  return DEFAULT_THEME_ID;
+}
+
+export function applyTheme(themeId, customAccent = null, customBg = null, persist = true) {
   const root = document.documentElement;
   root.setAttribute("data-theme", themeId);
-  localStorage.setItem("campuseye_theme_id", themeId);
+  if (persist) {
+    localStorage.setItem("campuseye_theme_id", themeId);
+    localStorage.setItem("campuseye_theme_explicit", "1");
+  }
 
   if (themeId === "custom" && customAccent) {
+    const isDark = customBg ? isColorDark(customBg) : true;
     root.style.setProperty("--accent", customAccent);
     root.style.setProperty("--accent-bright", customAccent);
     root.style.setProperty("--accent-soft", `${customAccent}26`);
-    localStorage.setItem("campuseye_custom_accent", customAccent);
+    if (persist) {
+      localStorage.setItem("campuseye_custom_accent", customAccent);
+    }
+
     if (customBg) {
       root.style.setProperty("--bg", customBg);
-      localStorage.setItem("campuseye_custom_bg", customBg);
+      if (persist) {
+        localStorage.setItem("campuseye_custom_bg", customBg);
+      }
+      if (!isDark) {
+        // Light custom mode
+        root.style.setProperty("--surface", "#ffffff");
+        root.style.setProperty("--surface-2", "#f1f5f9");
+        root.style.setProperty("--surface-3", "#e2e8f0");
+        root.style.setProperty("--line", "#e2e8f0");
+        root.style.setProperty("--line-strong", "#cbd5e1");
+        root.style.setProperty("--muted", "#64748b");
+        root.style.setProperty("--text", "#1e293b");
+        root.style.setProperty("--strong", "#0f172a");
+        root.style.setProperty("--shadow", "0 10px 30px rgba(0,0,0,0.08)");
+      } else {
+        // Dark custom mode
+        root.style.setProperty("--surface", "#121215");
+        root.style.setProperty("--surface-2", "#18181c");
+        root.style.setProperty("--surface-3", "#222227");
+        root.style.setProperty("--line", "#27272a");
+        root.style.setProperty("--line-strong", "#3f3f46");
+        root.style.setProperty("--muted", "#a1a1aa");
+        root.style.setProperty("--text", "#f4f4f5");
+        root.style.setProperty("--strong", "#ffffff");
+        root.style.setProperty("--shadow", "0 14px 40px rgba(0,0,0,.55)");
+      }
     }
   } else {
-    // Clear inline overrides so CSS class variables apply cleanly
-    root.style.removeProperty("--accent");
-    root.style.removeProperty("--accent-bright");
-    root.style.removeProperty("--accent-soft");
-    root.style.removeProperty("--bg");
+    // Clear all inline overrides so preset data-theme CSS takes over cleanly
+    [
+      "--accent", "--accent-bright", "--accent-soft",
+      "--bg", "--surface", "--surface-2", "--surface-3",
+      "--line", "--line-strong", "--muted", "--text", "--strong", "--shadow"
+    ].forEach((prop) => root.style.removeProperty(prop));
   }
 }
 
 export function initSavedTheme() {
-  const savedTheme = localStorage.getItem("campuseye_theme_id") || "amber";
+  const savedTheme = getSavedThemeId();
   const savedAccent = localStorage.getItem("campuseye_custom_accent");
   const savedBg = localStorage.getItem("campuseye_custom_bg");
-  applyTheme(savedTheme, savedAccent, savedBg);
+  applyTheme(savedTheme, savedAccent, savedBg, false);
 }
 
 export default function ThemeSwitcher({ className = "" }) {
-  const [currentTheme, setCurrentTheme] = useState(() => localStorage.getItem("campuseye_theme_id") || "amber");
-  const [customColor, setCustomColor] = useState(() => localStorage.getItem("campuseye_custom_accent") || "#3b82f6");
+  const [currentTheme, setCurrentTheme] = useState(() => getSavedThemeId());
+  const [customColor, setCustomColor] = useState(() => localStorage.getItem("campuseye_custom_accent") || "#2563eb");
   const [customBg, setCustomBg] = useState(() => localStorage.getItem("campuseye_custom_bg") || "#09090b");
   const [open, setOpen] = useState(false);
   const menuRef = useRef(null);
@@ -90,14 +144,15 @@ export default function ThemeSwitcher({ className = "" }) {
   };
 
   const resetTheme = () => {
-    setCurrentTheme("amber");
-    applyTheme("amber");
+    setCurrentTheme(DEFAULT_THEME_ID);
+    applyTheme(DEFAULT_THEME_ID);
     setOpen(false);
   };
 
   return (
     <div className={`theme-switcher-wrapper ${className}`} ref={menuRef} style={{ position: "relative" }}>
       <div className="theme-nav-bar" title="Change CampusEye color theme">
+        {/* Preset Black Button */}
         <button
           type="button"
           className={`theme-pill-btn ${currentTheme === "black" ? "active" : ""}`}
@@ -107,21 +162,22 @@ export default function ThemeSwitcher({ className = "" }) {
           <span>⚫</span> Black
         </button>
 
+        {/* Preset White Button */}
         <button
           type="button"
-          className={`theme-pill-btn ${currentTheme === "blue" ? "active" : ""}`}
-          onClick={() => selectPreset("blue")}
-          title="Switch to Oceanic Blue theme"
+          className={`theme-pill-btn ${currentTheme === "white" ? "active" : ""}`}
+          onClick={() => selectPreset("white")}
+          title="Switch to Clean White theme"
         >
-          <span>🔵</span> Blue
+          <span>⚪</span> White
         </button>
 
+        {/* Color Palette Button */}
         <button
           type="button"
-          className={`theme-pill-btn ${open || !["black", "blue"].includes(currentTheme) ? "active" : ""}`}
+          className={`theme-pill-btn ${open || !["black", "white"].includes(currentTheme) ? "active" : ""}`}
           onClick={() => setOpen(!open)}
-          title="Open Color Palette & Custom Themes"
-          style={{ padding: "4px 8px" }}
+          title="Open Color Palette & Themes"
         >
           <span>🎨</span> Palette {open ? "▲" : "▼"}
         </button>
@@ -130,7 +186,7 @@ export default function ThemeSwitcher({ className = "" }) {
       {open && (
         <div className="theme-palette-modal">
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
-            <strong style={{ fontSize: "13px", color: "var(--strong)" }}>Theme & Color Palette</strong>
+            <strong style={{ fontSize: "13px", color: "var(--strong)" }}>🎨 Choose Theme &amp; Colors</strong>
             <button
               type="button"
               onClick={() => setOpen(false)}
@@ -153,8 +209,8 @@ export default function ThemeSwitcher({ className = "" }) {
                   gap: "7px",
                   padding: "7px 10px",
                   borderRadius: "7px",
-                  border: currentTheme === theme.id ? `2px solid ${theme.accent}` : "1px solid var(--line)",
-                  background: currentTheme === theme.id ? "rgba(255,255,255,0.08)" : "var(--surface-2)",
+                  border: currentTheme === theme.id ? `2px solid var(--accent)` : "1px solid var(--line)",
+                  background: currentTheme === theme.id ? "var(--accent-soft)" : "var(--surface-2)",
                   color: "var(--strong)",
                   fontSize: "11px",
                   cursor: "pointer",
@@ -169,6 +225,7 @@ export default function ThemeSwitcher({ className = "" }) {
                     height: "12px",
                     borderRadius: "50%",
                     backgroundColor: theme.accent,
+                    border: "1px solid var(--line-strong)",
                     display: "inline-block",
                   }}
                 />
@@ -214,26 +271,29 @@ export default function ThemeSwitcher({ className = "" }) {
           </div>
 
           <div style={{ fontSize: "11px", color: "var(--muted)", marginBottom: 6 }}>Background Tone:</div>
-          <div style={{ display: "flex", gap: "6px", marginBottom: 14 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: "6px", marginBottom: 14 }}>
             {[
-              { label: "OLED Black", bg: "#000000" },
-              { label: "Midnight", bg: "#09090b" },
-              { label: "Deep Navy", bg: "#070d19" },
-              { label: "Charcoal", bg: "#141414" },
+              { label: "White", bg: "#ffffff", dark: false },
+              { label: "Off-White", bg: "#f8fafc", dark: false },
+              { label: "Midnight", bg: "#09090b", dark: true },
+              { label: "Pure Black", bg: "#000000", dark: true },
+              { label: "Deep Navy", bg: "#070d19", dark: true },
+              { label: "Charcoal", bg: "#141414", dark: true },
             ].map((b) => (
               <button
                 key={b.bg}
                 type="button"
                 onClick={() => selectCustomBg(b.bg)}
                 style={{
-                  flex: 1,
-                  padding: "5px 4px",
+                  padding: "6px 4px",
                   fontSize: "10px",
                   borderRadius: "6px",
-                  border: customBg === b.bg && currentTheme === "custom" ? "1px solid var(--accent)" : "1px solid var(--line)",
+                  border: customBg === b.bg && currentTheme === "custom" ? "2px solid var(--accent)" : "1px solid var(--line)",
                   background: b.bg,
-                  color: "#fff",
+                  color: b.dark ? "#ffffff" : "#0f172a",
                   cursor: "pointer",
+                  fontWeight: customBg === b.bg && currentTheme === "custom" ? 700 : 500,
+                  boxShadow: "0 1px 3px rgba(0,0,0,0.1)",
                 }}
               >
                 {b.label}
@@ -255,7 +315,7 @@ export default function ThemeSwitcher({ className = "" }) {
                 cursor: "pointer",
               }}
             >
-              Reset to Default
+              Reset to Default (Amber)
             </button>
           </div>
         </div>

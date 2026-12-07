@@ -25,6 +25,231 @@
   --shadow:0 14px 40px rgba(0,0,0,.24);
 }
 
+/* White / Clean Light Theme */
+[data-theme="white"],
+[data-theme="light"] {
+  --bg: #f8fafc;
+  --surface: #ffffff;
+  --surface-2: #f1f5f9;
+  --surface-3: #e2e8f0;
+  --line: #e2e8f0;
+  --line-strong: #cbd5e1;
+  --muted: #64748b;
+  --text: #1e293b;
+  --strong: #0f172a;
+  --accent: #2563eb;
+  --accent-bright: #3b82f6;
+  --accent-dark: #1d4ed8;
+  --accent-soft: rgba(37, 99, 235, 0.12);
+  --success: #16a34a;
+  --success-soft: #dcfce7;
+  --danger: #dc2626;
+  --danger-soft: #fee2e2;
+  --shadow: 0 10px 30px rgba(0, 0, 0, 0.08);
+}
+
+/* White Theme Component Overrides */
+[data-theme="white"] .sidebar,
+[data-theme="light"] .sidebar {
+  background: #ffffff;
+  border-right-color: #e2e8f0;
+}
+[data-theme="white"] .sidebar-footer,
+[data-theme="light"] .sidebar-footer {
+  color: #64748b;
+  border-top-color: #e2e8f0;
+}
+[data-theme="white"] .sidebar-footer small,
+[data-theme="light"] .sidebar-footer small {
+  color: #94a3b8;
+}
+[data-theme="white"] .brand strong,
+[data-theme="light"] .brand strong {
+  color: #0f172a;
+}
+[data-theme="white"] .brand span,
+[data-theme="light"] .brand span {
+  color: #64748b;
+}
+[data-theme="white"] .nav-item,
+[data-theme="light"] .nav-item {
+  color: #475569;
+}
+[data-theme="white"] .nav-item:hover,
+[data-theme="light"] .nav-item:hover {
+  background: #f1f5f9;
+  color: #0f172a;
+}
+[data-theme="white"] .nav-item.active,
+[data-theme="light"] .nav-item.active {
+  background: rgba(37, 99, 235, 0.10);
+  color: #2563eb;
+  box-shadow: inset 2px 0 0 #2563eb;
+}
+[data-theme="white"] .nav-item.active span,
+[data-theme="light"] .nav-item.active span {
+  color: #2563eb;
+}
+[data-theme="white"] .field input,
+[data-theme="white"] .field select,
+[data-theme="light"] .field input,
+[data-theme="light"] .field select {
+  background: #ffffff;
+  border-color: #cbd5e1;
+  color: #0f172a;
+}
+[data-theme="white"] .field input::placeholder,
+[data-theme="light"] .field input::placeholder {
+  color: #94a3b8;
+}
+[data-theme="white"] .hero-card,
+[data-theme="light"] .hero-card {
+  background: linear-gradient(120deg, #ffffff, #f1f5f9);
+  border-color: #e2e8f0;
+}
+[data-theme="white"] .hero-card p,
+[data-theme="light"] .hero-card p {
+  color: #475569;
+}
+[data-theme="white"] .hero-orb,
+[data-theme="light"] .hero-orb {
+  background: radial-gradient(circle, #eff6ff 0, #ffffff 68%);
+  border-color: #bfdbfe;
+  box-shadow: 0 0 50px rgba(37, 99, 235, 0.12);
+}
+[data-theme="white"] .count-badge,
+[data-theme="light"] .count-badge {
+  background: #f1f5f9;
+  border-color: #cbd5e1;
+  color: #475569;
+}
+[data-theme="white"] .pill,
+[data-theme="light"] .pill {
+  background: #eff6ff;
+  border-color: #bfdbfe;
+  color: #1d4ed8;
+}
+[data-theme="white"] .primary-button,
+[data-theme="light"] .primary-button {
+  color: #ffffff;
+  box-shadow: 0 6px 18px rgba(37, 99, 235, 0.22);
+}
+[data-theme="white"] .refresh-button,
+[data-theme="white"] .secondary-button,
+[data-theme="light"] .refresh-button,
+[data-theme="light"] .secondary-button {
+  background: #ffffff;
+  border-color: #cbd5e1;
+  color: #334155;
+}
+[data-theme="white"] .refresh-button:hover,
+[data-theme="white"] .secondary-button:hover,
+[data-theme="light"] .refresh-button:hover,
+[data-theme="light"] .secondary-button:hover {
+  background: #f1f5f9;
+  border-color: #94a3b8;
+  color: #0f172a;
+}
+[data-theme="white"] table th,
+[data-theme="light"] table th {
+  color: #64748b;
+  border-bottom-color: #e2e8f0;
+}
+[data-theme="white"] table td,
+[data-theme="light"] table td {
+  color: #334155;
+  border-bottom-color: #f1f5f9;
+}
+[data-theme="white"] .quick-item,
+[data-theme="white"] .attendance-row,
+[data-theme="light"] .quick-item,
+[data-theme="light"] .attendance-row {
+  border-bottom-color: #f1f5f9;
+  color: #475569;
+}
+[data-theme="white"] .quick-item b,
+[data-theme="white"] .student-cell strong,
+[data-theme="white"] .row-main strong,
+[data-theme="light"] .quick-item b,
+[data-theme="light"] .student-cell strong,
+[data-theme="light"] .row-main strong {
+  color: #0f172a;
+}
+[data-theme="white"] .avatar,
+[data-theme="light"] .avatar {
+  background: #eff6ff;
+  color: #2563eb;
+}
+[data-theme="white"] .tips-panel,
+[data-theme="light"] .tips-panel {
+  background: #f8fafc;
+  border-color: #e2e8f0;
+}
+[data-theme="white"] .modal,
+[data-theme="light"] .modal {
+  background: #ffffff;
+  border-color: #cbd5e1;
+  color: #334155;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.15);
+}
+[data-theme="white"] .login-shell,
+[data-theme="light"] .login-shell {
+  background: #f1f5f9;
+}
+[data-theme="white"] .login-card,
+[data-theme="light"] .login-card {
+  background: #ffffff;
+  border-color: #e2e8f0;
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.08);
+}
+[data-theme="white"] .account-dropdown,
+[data-theme="white"] .notifications-dropdown,
+[data-theme="light"] .account-dropdown,
+[data-theme="light"] .notifications-dropdown {
+  background: #ffffff;
+  border-color: #cbd5e1;
+  box-shadow: 0 18px 45px rgba(0, 0, 0, 0.14);
+}
+[data-theme="white"] .account-dropdown button,
+[data-theme="light"] .account-dropdown button {
+  color: #475569;
+}
+[data-theme="white"] .account-dropdown button:hover,
+[data-theme="light"] .account-dropdown button:hover {
+  background: #f1f5f9;
+  color: #0f172a;
+}
+[data-theme="white"] .account-dropdown-divider,
+[data-theme="light"] .account-dropdown-divider {
+  background: #e2e8f0;
+}
+[data-theme="white"] .theme-palette-modal,
+[data-theme="light"] .theme-palette-modal {
+  background: #ffffff;
+  border-color: #cbd5e1;
+  box-shadow: 0 18px 45px rgba(0, 0, 0, 0.15);
+}
+
+/* Black Theme Enhancements */
+[data-theme="black"] .primary-button {
+  color: #000000;
+  background: #ffffff;
+  box-shadow: 0 6px 18px rgba(255, 255, 255, 0.22);
+}
+[data-theme="black"] .brand-mark {
+  background: #ffffff;
+  color: #000000;
+}
+[data-theme="black"] .theme-pill-btn.active {
+  background: #ffffff;
+  color: #000000;
+}
+[data-theme="white"] .theme-pill-btn.active,
+[data-theme="light"] .theme-pill-btn.active {
+  background: #0f172a;
+  color: #ffffff;
+}
+
 /* Black / Midnight OLED Theme */
 [data-theme="black"] {
   --bg: #09090b;

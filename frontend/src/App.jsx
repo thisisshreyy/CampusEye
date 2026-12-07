@@ -1437,7 +1437,11 @@ function LoginPage({ onLogin }) {
     {error && <div role="alert" className="inline-error">{error}</div>}
     <RegisterPage account={{ username, password }} onBusyChange={(value) => { setBusy(value); if (value) setError(""); }} onError={setError} onRegistered={(text) => { setEnrollmentStep(false); setRegistering(false); setPassword(""); setConfirmPassword(""); setMessage(text); }} />
   </main>;
-  return <div className="login-shell"><div className="panel login-card"><div className="brand-mark">CE</div><span className="eyebrow">CAMPUSEYE</span><h1>{registering ? "Create your account" : "Welcome back"}</h1>
+  return <div className="login-shell" style={{ position: "relative" }}>
+    <div style={{ position: "absolute", top: 20, right: 24, zIndex: 10 }}>
+      <ThemeSwitcher />
+    </div>
+    <div className="panel login-card"><div className="brand-mark">CE</div><span className="eyebrow">CAMPUSEYE</span><h1>{registering ? "Create your account" : "Welcome back"}</h1>
     <p>{registering ? "Students can sign in immediately. Teacher registrations require administrator approval." : "Choose your role to access your workspace."}</p>
     <form onSubmit={submit}>
       <Field label={registering ? "Register as" : "Sign in as"} value={role} onChange={(value) => { setRole(value); setAdminToken(""); setError(""); }} disabled={busy} required><option value="student">Student</option><option value="teacher">Teacher</option><option value="admin">Admin</option></Field>
