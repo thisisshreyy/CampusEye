@@ -26,7 +26,7 @@ def section_access(db, section_id, user):
 
 class AccountCreate(BaseModel):
     username: str = Field(min_length=1, max_length=100, pattern=r"^[A-Za-z0-9_.@-]+$")
-    password: str = Field(min_length=12, max_length=200)
+    password: str
     role: str = Field(pattern="^(teacher|student)$")
     student_id: int | None = None
 

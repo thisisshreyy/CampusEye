@@ -24,7 +24,7 @@ logger = logging.getLogger(__name__)
 
 class Registration(BaseModel):
     username: str = Field(min_length=1, max_length=100)
-    password: SecretStr = Field(min_length=12, max_length=200)
+    password: SecretStr
     role: Literal["student", "teacher", "admin"]
     admin_token: SecretStr | None = None
     name: str = Field(default="", max_length=100)
