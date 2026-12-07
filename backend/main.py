@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from ai.config import (
     FACE_DETECTION_MODEL_PATH,
     FACE_RECOGNITION_MODEL_PATH,
+    FACE_MODEL_PACK,
     FACE_DETECTION_MODEL_SHA256,
     FACE_RECOGNITION_MODEL_SHA256,
     AI_EXECUTION_PROVIDERS,
@@ -96,8 +97,15 @@ async def lifespan(app: FastAPI):
         if _production:
             verify_sha256(FACE_DETECTION_MODEL_PATH, FACE_DETECTION_MODEL_SHA256)
             verify_sha256(FACE_RECOGNITION_MODEL_PATH, FACE_RECOGNITION_MODEL_SHA256)
-        app.state.detector = FaceDetector(model_path=FACE_DETECTION_MODEL_PATH, providers=AI_EXECUTION_PROVIDERS)
-        app.state.encoder = FaceEncoder(model_name=FACE_RECOGNITION_MODEL_PATH or "buffalo_l", providers=AI_EXECUTION_PROVIDERS)
+        app.state.detector = FaceDetector(
+            model_path=FACE_DETECTION_MODEL_PATH,
+            providers=AI_EXECUTION_PROVIDERS,
+            model_name=FACE_MODEL_PACK,
+        )
+        app.state.encoder = FaceEncoder(
+            model_name=FACE_RECOGNITION_MODEL_PATH or FACE_MODEL_PACK,
+            providers=AI_EXECUTION_PROVIDERS,
+        )
         app.state.validator = FaceQualityValidator()
         app.state.detection_gate = FaceDetectionQualityGate()
         app.state.recognition_service = RecognitionService()

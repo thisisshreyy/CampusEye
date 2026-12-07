@@ -47,6 +47,7 @@ def _optional_env(name: str) -> str | None:
 
 FACE_DETECTION_MODEL_PATH = _optional_env("FACE_DETECTION_MODEL_PATH")
 FACE_RECOGNITION_MODEL_PATH = _optional_env("FACE_RECOGNITION_MODEL_PATH")
+FACE_MODEL_PACK = os.getenv("FACE_MODEL_PACK", "buffalo_l").strip() or "buffalo_l"
 FACE_DETECTION_MODEL_SHA256 = _optional_env("FACE_DETECTION_MODEL_SHA256")
 FACE_RECOGNITION_MODEL_SHA256 = _optional_env("FACE_RECOGNITION_MODEL_SHA256")
 APP_ENV = os.getenv("APP_ENV", "development").strip().lower()

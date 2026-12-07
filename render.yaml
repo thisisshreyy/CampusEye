@@ -1,0 +1,25 @@
+services:
+  - type: web
+    name: campuseye-api
+    runtime: docker
+    plan: free
+    healthCheckPath: /health/ready
+    envVars:
+      - key: APP_ENV
+        value: development
+      - key: FACE_MODEL_PACK
+        value: buffalo_sc
+      - key: ADMIN_USERNAME
+        value: admin
+      - key: DATABASE_URL
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: ADMIN_API_TOKEN
+        generateValue: true
+      - key: AUTH_TOKEN_SECRET
+        generateValue: true
+      - key: CAMERA_ENCRYPTION_KEYS
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false

@@ -15,7 +15,7 @@ from insightface.app import FaceAnalysis
 class FaceDetector:
     """Run only the InsightFace detection model on BGR frames."""
 
-    def __init__(self, providers=None, det_size=(640, 640), model_path=None):
+    def __init__(self, providers=None, det_size=(640, 640), model_path=None, model_name="buffalo_l"):
         self._inference_lock = threading.Lock()
         self.providers = providers or ["CPUExecutionProvider"]
         self.det_size = det_size
@@ -37,7 +37,7 @@ class FaceDetector:
             self.model.prepare(ctx_id=ctx_id, input_size=det_size)
         else:
             self.app = FaceAnalysis(
-                name="buffalo_l",
+                name=model_name,
                 allowed_modules=["detection"],
                 providers=self.providers,
             )
