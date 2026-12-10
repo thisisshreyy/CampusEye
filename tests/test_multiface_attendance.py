@@ -2,7 +2,6 @@ import asyncio
 import io
 import os
 import cv2
-import numpy as np
 import pytest
 from types import SimpleNamespace
 from starlette.datastructures import UploadFile, Headers
@@ -12,7 +11,6 @@ from ai.embeddings.encoder import FaceEncoder
 from ai.validation.detection_quality import FaceDetectionQualityGate
 from ai.vision.engine import VisionEngine
 from backend.core.database import SessionLocal
-from backend.models import Student, FaceEmbedding, Attendance, Classroom
 from backend.main import app, recognize_attendance
 
 

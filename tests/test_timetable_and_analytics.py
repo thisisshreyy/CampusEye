@@ -2,12 +2,10 @@
 
 import pytest
 from backend.core.database import SessionLocal
-from backend.models.timetable import TimetableSlot
 from backend.models.student import Student
-from backend.models.academic import CourseSection, SectionEnrollment, UserAccount
-from backend.services.timetable_service import get_upcoming_lectures, get_full_timetable, get_today_schedule
+from backend.models.academic import UserAccount
+from backend.services.timetable_service import get_upcoming_lectures, get_full_timetable
 from backend.services.analytics_service import (
-    get_student_analytics,
     get_student_course_analytics,
     get_teacher_analytics,
     get_admin_teacher_overview,

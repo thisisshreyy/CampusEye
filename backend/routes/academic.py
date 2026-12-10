@@ -1,9 +1,11 @@
 """Manage persistent class offerings, enrollments, and the private student portal."""
 
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import delete, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from backend.auth import CurrentUser, hash_password, require_admin, require_staff, require_user
@@ -14,6 +16,7 @@ from backend.services.analytics_service import get_student_analytics, get_studen
 from backend.services.timetable_service import get_upcoming_lectures, get_today_schedule, CLASSROOM_CLASSIFICATIONS, TEACHER_PROFILES
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 
 def section_access(db, section_id, user):
@@ -91,8 +94,8 @@ def sections(db: Session = Depends(get_db), user: CurrentUser = Depends(require_
         try:
             from backend.seed_timetable import seed as seed_timetable
             seed_timetable()
-        except Exception:
-            pass
+        except (SQLAlchemyError, RuntimeError, ValueError) as exc:
+            logger.warning("Timetable auto-seed skipped: %s", exc)
     # All staff (admin and teachers) can see all scheduled course offerings with enriched metadata
     statement = select(CourseSection).order_by(CourseSection.course, CourseSection.section)
     items = list(db.scalars(statement).all())

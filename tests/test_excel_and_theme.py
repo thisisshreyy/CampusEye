@@ -8,9 +8,9 @@ from sqlalchemy import select
 from backend.auth import CurrentUser
 from backend.core.database import SessionLocal
 from backend.models import ClassSession, Classroom, Student, Attendance
-from backend.models.academic import CourseSection, UserAccount
+from backend.models.academic import CourseSection
 from backend.routes.sessions import export_session_excel, export_all_sessions_excel
-from backend.services.excel_service import generate_session_excel, generate_all_sessions_excel
+from backend.services.excel_service import generate_session_excel
 
 
 @pytest.fixture

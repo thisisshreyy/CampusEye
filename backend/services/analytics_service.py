@@ -432,7 +432,7 @@ def get_teacher_analytics(db: Session, username: str) -> dict:
 
 def get_admin_teacher_overview(db: Session) -> list[dict]:
     """Overview of all teachers with aggregate course performance."""
-    from backend.models.academic import CourseSection, UserAccount
+    from backend.models.academic import UserAccount
 
     teachers = list(db.scalars(
         select(UserAccount).where(

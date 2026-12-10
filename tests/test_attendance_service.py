@@ -1,8 +1,7 @@
-from datetime import date
-
 import pytest
 from sqlalchemy.exc import IntegrityError
 
+from backend.core.time import today_local
 from backend.models import Attendance
 from backend.services.attendance_service import mark_attendance
 
@@ -45,7 +44,7 @@ class FakeSession:
         self.existing = Attendance(
             id=1,
             student_id=7,
-            attendance_date=date.today(),
+            attendance_date=today_local(),
             marked_at=None,
             status="present",
         )
@@ -58,7 +57,7 @@ def test_existing_attendance_is_not_duplicated():
     existing = Attendance(
         id=1,
         student_id=7,
-        attendance_date=date.today(),
+        attendance_date=today_local(),
         marked_at=None,
         status="present",
     )
@@ -79,7 +78,7 @@ def test_new_attendance_is_created():
     assert created is True
     assert isinstance(record, Attendance)
     assert record.student_id == 7
-    assert record.attendance_date == date.today()
+    assert record.attendance_date == today_local()
     assert record.status == "present"
     assert len(db.added) == 1
 

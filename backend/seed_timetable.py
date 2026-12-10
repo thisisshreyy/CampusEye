@@ -251,7 +251,7 @@ def seed():
                     course=course,
                     section=section_name,
                     teacher_username=teacher_user,
-                    classroom_id=rooms_map.get(room_no, list(rooms_map.values())[0]),
+                    classroom_id=rooms_map.get(room_no, next(iter(rooms_map.values()))),
                     weekdays=weekdays,
                     start_time=start,
                     end_time=end,

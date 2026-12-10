@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { api } from "./api";
+import { api, wakeBackend } from "./api";
 import {
   DonutChart,
   BarChart,
@@ -1405,8 +1405,18 @@ function LoginPage({ onLogin }) {
   const [adminToken, setAdminToken] = useState("");
   const [enrollmentStep, setEnrollmentStep] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [waking, setWaking] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
+  useEffect(() => {
+    let active = true;
+    const timer = setTimeout(() => { if (active) setWaking(true); }, 1200);
+    wakeBackend().finally(() => {
+      clearTimeout(timer);
+      if (active) setWaking(false);
+    });
+    return () => { active = false; clearTimeout(timer); };
+  }, []);
   const switchMode = () => { setRegistering(!registering); setError(""); setMessage(""); setPassword(""); setConfirmPassword(""); setAdminToken(""); };
   const submit = async (event) => {
     event.preventDefault(); setError(""); setMessage("");
@@ -1449,6 +1459,7 @@ function LoginPage({ onLogin }) {
       <label className="field"><span>Password</span><input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete={registering ? "new-password" : "current-password"} disabled={busy} required /></label>
       {registering && <label className="field"><span>Confirm password</span><input type="password" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} autoComplete="new-password" disabled={busy} required /></label>}
       {registering && role === "admin" && <label className="field"><span>Administrator registration token</span><input type="password" value={adminToken} onChange={(e) => setAdminToken(e.target.value)} autoComplete="off" disabled={busy} required /></label>}
+      {waking && !error && <div role="status" className="inline-error">Waking up CampusEye server (may take ~30–60s on first visit)…</div>}
       {error && <div role="alert" className="inline-error">{error}</div>}{message && <div role="status" className="inline-error inline-success">{message}</div>}
       <button className="primary-button" disabled={busy}>{busy ? "Please wait…" : registering ? (role === "student" ? "Continue to profile & photos" : "Create account") : "Sign in"}</button>
     </form><button type="button" className="secondary-button auth-mode-switch" disabled={busy} onClick={switchMode}>{registering ? "Already registered? Sign in" : "Create an account"}</button>

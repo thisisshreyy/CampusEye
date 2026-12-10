@@ -1,4 +1,5 @@
 from sqlalchemy import inspect, text
+from sqlalchemy.exc import SQLAlchemyError
 
 from backend.core.database import Base, engine
 from backend.models import Attendance, Camera, ClassSession, Classroom, FaceEmbedding, RecognitionEvent, SessionParticipant, Student, TimetableSlot  # noqa: F401
@@ -115,7 +116,7 @@ def main() -> None:
     try:
         seed_timetable()
         print("College timetable classrooms, courses, and demo data seeded.")
-    except Exception as exc:
+    except (SQLAlchemyError, RuntimeError, ValueError, OSError) as exc:
         print(f"Notice: Timetable seed check: {exc}")
     print("CampusEye database tables are ready.")
 

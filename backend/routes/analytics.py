@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
-from backend.auth import CurrentUser, require_admin, require_staff, require_user
+from backend.auth import CurrentUser, require_admin, require_staff
 from backend.core.database import get_db
 from backend.services.analytics_service import (
     get_department_analytics,

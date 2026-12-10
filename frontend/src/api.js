@@ -1,11 +1,33 @@
 const API_BASE = import.meta.env.VITE_API_URL || "/api";
+const DEFAULT_TIMEOUT_MS = 65000;
 
-async function request(path, options = {}) {
+let wakePromise = null;
+
+/** Ping /health/ready so sleeping free-tier backends wake up before form submit. */
+export function wakeBackend() {
+  if (wakePromise) return wakePromise;
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), DEFAULT_TIMEOUT_MS);
+  wakePromise = fetch(`${API_BASE}/health/ready`, {
+    method: "GET",
+    cache: "no-store",
+    signal: controller.signal,
+  })
+    .then((res) => res.ok)
+    .catch(() => false)
+    .finally(() => {
+      clearTimeout(timeoutId);
+      wakePromise = null;
+    });
+  return wakePromise;
+}
+
+async function request(path, options = {}, retried = false) {
   const token = sessionStorage.getItem("campuseye_access_token");
   const headers = new Headers(options.headers || {});
   if (token) headers.set("Authorization", `Bearer ${token}`);
   const controller = new AbortController();
-  const timeout = options.timeout ?? 30000;
+  const timeout = options.timeout ?? DEFAULT_TIMEOUT_MS;
   const timeoutId = setTimeout(() => controller.abort(), timeout);
   const requestOptions = { ...options, headers, signal: controller.signal };
   delete requestOptions.timeout;
@@ -13,13 +35,31 @@ async function request(path, options = {}) {
   try {
     response = await fetch(`${API_BASE}${path}`, requestOptions);
   } catch (error) {
-    if (error?.name === "AbortError") throw new Error("CampusEye API request timed out. Check the backend or network connection.");
+    clearTimeout(timeoutId);
+    if (!retried && error?.name !== "AbortError" && !path.startsWith("/health")) {
+      const awake = await wakeBackend();
+      if (awake) return request(path, options, true);
+    }
+    if (error?.name === "AbortError") {
+      throw new Error("CampusEye API request timed out. If the server is waking up from sleep, please wait a moment and try again.");
+    }
     throw new Error(
-      "Unable to reach CampusEye API. Start the FastAPI backend and check the API configuration."
+      "Unable to reach CampusEye API. If the free-tier server is still waking up (~30–60s), wait a few seconds and retry."
     );
   } finally {
     clearTimeout(timeoutId);
   }
+
+  const contentType = response.headers.get("content-type") || "";
+  if (
+    !retried
+    && !path.startsWith("/health")
+    && (response.status === 502 || response.status === 504 || (response.status === 503 && !contentType.includes("application/json")))
+  ) {
+    const awake = await wakeBackend();
+    if (awake) return request(path, options, true);
+  }
+
   if (response.status === 401 && !path.startsWith("/auth/login")) {
     sessionStorage.removeItem("campuseye_access_token");
     window.dispatchEvent(new Event("campuseye-logout"));
@@ -27,7 +67,6 @@ async function request(path, options = {}) {
 
   // API endpoints return JSON. A successful HTML response usually indicates
   // a proxy redirect or an offline app-shell fallback, not valid application data.
-  const contentType = response.headers.get("content-type") || "";
   if (!contentType.includes("application/json")) {
     throw new Error(`The API returned an unexpected response for ${path} (HTTP ${response.status}). Check the backend and API proxy connection, then retry.`);
   }

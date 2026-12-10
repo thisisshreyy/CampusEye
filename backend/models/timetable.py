@@ -1,6 +1,6 @@
 """Weekly timetable slots for automatic upcoming-lecture resolution."""
 
-from sqlalchemy import ForeignKey, Integer, String
+from sqlalchemy import Integer, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from backend.core.database import Base

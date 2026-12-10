@@ -1,9 +1,9 @@
-from datetime import date
 from uuid import uuid4
 
 import pytest
 
 from backend.core.database import SessionLocal
+from backend.core.time import today_local
 from backend.models import Attendance, Classroom, Student
 from backend.routes.classrooms import delete_classroom
 from backend.services.attendance_service import get_today_attendance, mark_attendance
@@ -96,7 +96,7 @@ def test_attendance_is_idempotent_within_same_classroom(db):
             db.query(Attendance)
             .filter(
                 Attendance.student_id == student.id,
-                Attendance.attendance_date == date.today(),
+                Attendance.attendance_date == today_local(),
                 Attendance.classroom_id == room.id,
             )
             .count()

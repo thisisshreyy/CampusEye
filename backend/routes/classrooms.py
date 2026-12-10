@@ -1,19 +1,20 @@
 from datetime import datetime
+import logging
 import re
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from backend.auth import CurrentUser, require_staff
-from backend.models.academic import CourseSection
 from backend.services.timetable_service import CLASSROOM_CLASSIFICATIONS
 from backend.core.database import get_db
 from backend.core.time import today_local
 from backend.models import Attendance, Classroom, Student, ClassSession
 
 router = APIRouter(prefix="/classrooms", tags=["Classrooms"])
+logger = logging.getLogger(__name__)
 
 
 class ClassroomCreate(BaseModel):
@@ -108,8 +109,8 @@ def list_classrooms(db: Session = Depends(get_db), user: CurrentUser = Depends(r
         try:
             from backend.seed_timetable import seed as seed_timetable
             seed_timetable()
-        except Exception:
-            pass
+        except (SQLAlchemyError, RuntimeError, ValueError) as exc:
+            logger.warning("Timetable auto-seed skipped: %s", exc)
     statement = select(Classroom).order_by(Classroom.room_number)
     result = [_response(db, room) for room in db.scalars(statement).all()]
     if user.role != "admin":
