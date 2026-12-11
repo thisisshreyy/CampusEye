@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useLayoutEffect, useRef } from "react";
+import { createPortal } from "react-dom";
 
 export const DEFAULT_THEME_ID = "amber";
 
@@ -110,20 +111,52 @@ export default function ThemeSwitcher({ className = "" }) {
   const [customColor, setCustomColor] = useState(() => localStorage.getItem("campuseye_custom_accent") || "#2563eb");
   const [customBg, setCustomBg] = useState(() => localStorage.getItem("campuseye_custom_bg") || "#09090b");
   const [open, setOpen] = useState(false);
+  const [popupPos, setPopupPos] = useState({ top: 64, left: 16 });
   const menuRef = useRef(null);
+  const modalRef = useRef(null);
 
   useEffect(() => {
     initSavedTheme();
   }, []);
 
+  useLayoutEffect(() => {
+    if (!open) return;
+    const updatePosition = () => {
+      if (!menuRef.current) return;
+      const rect = menuRef.current.getBoundingClientRect();
+      const modalWidth = Math.min(320, window.innerWidth - 24);
+      const left = Math.max(12, Math.min(rect.right - modalWidth, window.innerWidth - modalWidth - 12));
+      const top = Math.min(rect.bottom + 8, Math.max(12, window.innerHeight - 120));
+      setPopupPos({ top, left, width: modalWidth });
+    };
+    updatePosition();
+    window.addEventListener("resize", updatePosition);
+    window.addEventListener("scroll", updatePosition, true);
+    return () => {
+      window.removeEventListener("resize", updatePosition);
+      window.removeEventListener("scroll", updatePosition, true);
+    };
+  }, [open]);
+
   useEffect(() => {
     const handleOutsideClick = (e) => {
-      if (menuRef.current && !menuRef.current.contains(e.target)) {
+      const inTrigger = menuRef.current && menuRef.current.contains(e.target);
+      const inModal = modalRef.current && modalRef.current.contains(e.target);
+      if (!inTrigger && !inModal) {
         setOpen(false);
       }
     };
-    if (open) document.addEventListener("mousedown", handleOutsideClick);
-    return () => document.removeEventListener("mousedown", handleOutsideClick);
+    const handleKeyDown = (e) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    if (open) {
+      document.addEventListener("mousedown", handleOutsideClick);
+      document.addEventListener("keydown", handleKeyDown);
+    }
+    return () => {
+      document.removeEventListener("mousedown", handleOutsideClick);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
   }, [open]);
 
   const selectPreset = (themeId) => {
@@ -183,8 +216,22 @@ export default function ThemeSwitcher({ className = "" }) {
         </button>
       </div>
 
-      {open && (
-        <div className="theme-palette-modal">
+      {open && createPortal(
+        <div
+          ref={modalRef}
+          className="theme-palette-modal"
+          style={{
+            position: "fixed",
+            top: `${popupPos.top}px`,
+            left: `${popupPos.left}px`,
+            right: "auto",
+            marginTop: 0,
+            width: `${popupPos.width || 320}px`,
+            maxHeight: `calc(100vh - ${Math.max(12, popupPos.top) + 12}px)`,
+            overflowY: "auto",
+            zIndex: 9999,
+          }}
+        >
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
             <strong style={{ fontSize: "13px", color: "var(--strong)" }}>🎨 Choose Theme &amp; Colors</strong>
             <button
@@ -240,7 +287,13 @@ export default function ThemeSwitcher({ className = "" }) {
                 key={hex}
                 type="button"
                 className={`palette-swatch-btn ${currentTheme === "custom" && customColor.toLowerCase() === hex.toLowerCase() ? "active" : ""}`}
-                style={{ backgroundColor: hex }}
+                style={{
+                  backgroundColor: hex,
+                  color: isColorDark(hex) ? "#ffffff" : "#0f172a",
+                  border: currentTheme === "custom" && customColor.toLowerCase() === hex.toLowerCase()
+                    ? "2px solid var(--accent)"
+                    : "1px solid var(--line-strong)",
+                }}
                 onClick={() => selectCustomAccent(hex)}
                 title={`Select ${hex}`}
               >
@@ -318,7 +371,8 @@ export default function ThemeSwitcher({ className = "" }) {
               Reset to Default (Amber)
             </button>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );
